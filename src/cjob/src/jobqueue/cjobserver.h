@@ -65,7 +65,8 @@ public:
     Q_INVOKABLE void removeJobFromQueueAt(int index);  // Remove job at specified index from queue
     Q_INVOKABLE void reorderJobQueue(int from, int to);  // Reorder items in the job queue
     void startNextJob();  // Start processing the next job in queue
-    void completeCurrentJob();  // Mark current job as complete and move to next
+    // Ends the current job if jobId matches it; status is "completed", "failed" or "aborted"
+    void completeCurrentJob(const QString &jobId, const QString &status = QStringLiteral("completed"));
 
     // Job assignment - send launch command to an instance
     void assignJobToInstance(const QString &jobId, const QString &instanceId);

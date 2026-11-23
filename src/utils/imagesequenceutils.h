@@ -40,6 +40,7 @@ struct ImageSequenceScanResult {
     QString message;
     ImageDimensions dimensions;  // Dimensions of the first image in sequence
     bool allMatch = true;        // Whether all images match the first image's dimensions
+    int unreadableFrames = 0;    // Frames whose header could not be read (not counted as mismatches)
 };
 
 class ImageSequenceUtils {
@@ -56,7 +57,9 @@ public:
 
     // Checks if all images in a sequence have matching dimensions
     // Returns the first image's dimensions and whether all match
-    static std::tuple<ImageDimensions, bool> checkSequenceDimensions(const std::vector<ImageSequenceFrameInfo>& frames);
+    // Returns first-frame dimensions, whether all readable frames match them, and how many
+    // frames could not be read
+    static std::tuple<ImageDimensions, bool, int> checkSequenceDimensions(const std::vector<ImageSequenceFrameInfo>& frames);
 };
 
 #endif // CSTITCH_IMAGESEQUENCEUTILS_H

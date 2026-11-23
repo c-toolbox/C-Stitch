@@ -8,7 +8,7 @@
 #ifndef CSTITCH_STITCHQUEUEMODEL_H
 #define CSTITCH_STITCHQUEUEMODEL_H
 
-#include "jobqueuemodel.h"
+#include "cjob/src/jobqueue/jobqueuemodel.h"
 
 class StitchQueueModel : public JobQueueModel {
     Q_OBJECT

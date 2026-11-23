@@ -91,12 +91,14 @@ void CJobSocket::processMessage(const QString &message)
             Q_EMIT m_server->jobProgressUpdated(jobId, completed, total);
         }
     } else if (type == QLatin1String("complete_job")) {
-        QString jobId = obj[QStringLiteral("job_id")].toString();
-        qCInfo(cjobSocket) << "Job completed notification:" << jobId;
-        
-        // Tell server this job is complete so it can move to next in queue
+        const QString jobId = obj[QStringLiteral("job_id")].toString();
+        // Older clients send no status; treat that as success
+        const QString status = obj[QStringLiteral("status")].toString(QStringLiteral("completed"));
+        qCInfo(cjobSocket) << "Job finished notification:" << jobId << status;
+
+        // Tell server this job is done so it can move to next in queue
         if (m_server) {
-            m_server->completeCurrentJob();
+            m_server->completeCurrentJob(jobId, status);
         }
     } else {
         qCWarning(cjobSocket) << "Unknown message type:" << type;

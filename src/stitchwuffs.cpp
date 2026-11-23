@@ -46,7 +46,9 @@ struct DecoderSlot {
     void *decoder = nullptr;
 };
 
-bool readFile(const std::filesystem::path &path, std::vector<unsigned char> &bytes, std::string *errorMessage)
+// Reads the file, or only its first maxBytes when the file is larger; wholeFile says which
+bool readFile(const std::filesystem::path &path, std::vector<unsigned char> &bytes, std::string *errorMessage,
+    std::streamsize maxBytes = -1, bool *wholeFile = nullptr)
 {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
@@ -54,7 +56,11 @@ bool readFile(const std::filesystem::path &path, std::vector<unsigned char> &byt
         return false;
     }
 
-    const std::streamsize size = file.tellg();
+    const std::streamsize fileSize = file.tellg();
+    const std::streamsize size = (maxBytes > 0 && fileSize > maxBytes) ? maxBytes : fileSize;
+    if (wholeFile) {
+        *wholeFile = size == fileSize;
+    }
     if (size <= 0) {
         if (errorMessage) *errorMessage = "Image file is empty: '" + path.string() + "'";
         return false;
@@ -230,8 +236,12 @@ bool readImageInfo(const std::filesystem::path &path, ImageInfo &info, std::stri
 bool readImageInfo(const std::filesystem::path &path, ImageInfo &info, DecodeContext &context, std::string *errorMessage)
 {
 #if CSTITCH_WITH_WUFFS
+    // The image configuration lives in the header, so read only the start of the file. A JPEG
+    // with large metadata segments can need more; then the whole file is read and decoded again.
+    constexpr std::streamsize headerBytes = 256 * 1024;
     std::vector<unsigned char> &bytes = context.m_impl->encodedBytes;
-    if (!readFile(path, bytes, errorMessage)) {
+    bool wholeFile = false;
+    if (!readFile(path, bytes, errorMessage, headerBytes, &wholeFile)) {
         return false;
     }
 
@@ -242,16 +252,26 @@ bool readImageInfo(const std::filesystem::path &path, ImageInfo &info, DecodeCon
         return false;
     }
 
-    wuffs_base__image_decoder *decoder = context.m_impl->decoder(kind);
-    if (!decoder) {
-        if (errorMessage) *errorMessage = "Wuffs could not allocate image decoder '" + path.string() + "'";
-        return false;
-    }
-
-    decoder->set_quirk(WUFFS_BASE__QUIRK_IGNORE_CHECKSUM, 1);
-    wuffs_base__io_buffer source = wuffs_base__ptr_u8__reader(bytes.data(), bytes.size(), true);
     wuffs_base__image_config imageConfig = wuffs_base__null_image_config();
-    const wuffs_base__status status = decoder->decode_image_config(&imageConfig, &source);
+    wuffs_base__status status;
+    while (true) {
+        wuffs_base__image_decoder *decoder = context.m_impl->decoder(kind);
+        if (!decoder) {
+            if (errorMessage) *errorMessage = "Wuffs could not allocate image decoder '" + path.string() + "'";
+            return false;
+        }
+
+        decoder->set_quirk(WUFFS_BASE__QUIRK_IGNORE_CHECKSUM, 1);
+        wuffs_base__io_buffer source = wuffs_base__ptr_u8__reader(bytes.data(), bytes.size(), wholeFile);
+        imageConfig = wuffs_base__null_image_config();
+        status = decoder->decode_image_config(&imageConfig, &source);
+        if (status.repr != wuffs_base__suspension__short_read || wholeFile) {
+            break;
+        }
+        if (!readFile(path, bytes, errorMessage, -1, &wholeFile)) {
+            return false;
+        }
+    }
     if (status.repr || !wuffs_base__image_config__is_valid(&imageConfig)) {
         if (errorMessage) *errorMessage = statusMessage("Wuffs could not read image configuration", status, path);
         return false;

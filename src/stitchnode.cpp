@@ -62,6 +62,9 @@ enum class EyeMode {
     Right
 };
 
+constexpr double MaxFourFaceFisheyeFov = 180.0;
+constexpr int ExitCodeFramesSkipped = 2;  // Must match ExitCodeFramesSkipped in stitchcontroller.cpp
+
 struct StitchJob {
     std::vector<std::filesystem::path> textures;
     std::filesystem::path leftOutput;
@@ -256,15 +259,32 @@ std::vector<int> buildFrameIndices(const StitchJob &job)
     return frames;
 }
 
-int outputOffsetForFrame(const StitchJob &job, int frameIndex, int frameOffset)
+// Frames on the -seq grid keep their sequence-relative output number, so re-rendering a subset
+// overwrites the right files. Frames off the grid get unused numbers after the range instead of
+// their list position, which could collide with a grid frame's output.
+std::vector<int> buildOutputOffsets(const StitchJob &job, const std::vector<int> &frames)
 {
     const int first = std::min(job.start, job.stop);
     const int last = std::max(job.start, job.stop);
     const int step = std::max(1, job.steps);
-    if (frameIndex >= first && frameIndex <= last && (frameIndex - first) % step == 0) {
-        return (frameIndex - first) / step;
+    const int rangeCount = ((last - first) / step) + 1;
+
+    std::vector<int> offsets(frames.size(), -1);
+    int nextFree = rangeCount;
+    for (std::size_t index = 0; index < frames.size(); ++index) {
+        const int frameIndex = frames[index];
+        if (frameIndex >= first && frameIndex <= last && (frameIndex - first) % step == 0) {
+            offsets[index] = (frameIndex - first) / step;
+        }
     }
-    return frameOffset;
+    for (std::size_t index = 0; index < frames.size(); ++index) {
+        if (offsets[index] < 0) {
+            offsets[index] = nextFree++;
+            std::cerr << std::format("Warning: frame {} is outside -seq {} {} (step {}); writing it as output offset {}\n",
+                frames[index], first, last, step, offsets[index]);
+        }
+    }
+    return offsets;
 }
 
 std::vector<int> parseFrameList(std::string text)
@@ -664,12 +684,24 @@ struct SaveTask {
 
 bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &error)
 {
-    const std::filesystem::path target = std::filesystem::absolute(task.path);
-    if (!target.parent_path().empty()) {
-        std::filesystem::create_directories(target.parent_path());
+    // Runs on encoder worker threads: any exception escaping here would call std::terminate
+    std::error_code fsError;
+    const std::filesystem::path target = std::filesystem::absolute(task.path, fsError);
+    if (fsError) {
+        error = std::format("Could not resolve output path: {}", fsError.message());
+        return false;
     }
-    std::error_code removeError;
-    std::filesystem::remove(target, removeError);
+    if (!target.parent_path().empty()) {
+        std::filesystem::create_directories(target.parent_path(), fsError);
+        if (fsError) {
+            error = std::format("Could not create output folder {}: {}", target.parent_path().string(), fsError.message());
+            return false;
+        }
+    }
+    // Write to a temporary file next to the target and rename it into place, so an abort or
+    // crash never leaves a truncated image under the final name
+    std::filesystem::path temporary = target;
+    temporary += ".partial";
 
     std::vector<std::uint8_t> topDownRgba(task.rgbaBottomUp.size());
     const std::size_t rowSize = static_cast<std::size_t>(task.width) * 4u;
@@ -679,7 +711,7 @@ bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &erro
         std::copy_n(task.rgbaBottomUp.data() + source, rowSize, topDownRgba.data() + destination);
     }
 
-    const std::string path = target.string();
+    const std::string path = temporary.string();
     int result = 0;
     if (job.format == "jpeg") {
         std::vector<std::uint8_t> topDownRgb(static_cast<std::size_t>(task.width) * static_cast<std::size_t>(task.height) * 3u);
@@ -698,7 +730,17 @@ bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &erro
     }
 
     if (result == 0) {
-        error = std::format("Could not write {}", path);
+        std::filesystem::remove(temporary, fsError);
+        error = std::format("Could not write {}", target.string());
+        return false;
+    }
+
+    // rename() replaces an existing target atomically on the same volume
+    std::filesystem::rename(temporary, target, fsError);
+    if (fsError) {
+        const std::string message = fsError.message();
+        std::filesystem::remove(temporary, fsError);
+        error = std::format("Could not move {} into place: {}", target.string(), message);
         return false;
     }
     return true;
@@ -727,7 +769,12 @@ public:
     void enqueue(SaveTask task)
     {
         {
-            std::lock_guard lock(m_mutex);
+            // Block the render thread when encoding falls behind, instead of buffering
+            // full-resolution frames without limit
+            std::unique_lock lock(m_mutex);
+            m_spaceAvailable.wait(lock, [this]() {
+                return m_stopping || m_tasks.size() < maxQueuedTasks();
+            });
             ++m_pendingTasks;
             m_tasks.push_back(std::move(task));
         }
@@ -761,6 +808,7 @@ public:
             m_stopping = true;
         }
         m_available.notify_all();
+        m_spaceAvailable.notify_all();
         for (std::thread &worker : m_workers) {
             if (worker.joinable()) {
                 worker.join();
@@ -772,6 +820,11 @@ public:
     int threadCount() const { return m_threadCount; }
 
 private:
+    std::size_t maxQueuedTasks() const
+    {
+        return static_cast<std::size_t>(m_threadCount) * 2u;
+    }
+
     void workerLoop()
     {
         while (true) {
@@ -787,6 +840,7 @@ private:
                 task = std::move(m_tasks.front());
                 m_tasks.pop_front();
             }
+            m_spaceAvailable.notify_one();
 
             std::string error;
             const bool ok = writeStbImage(task, m_job, error);
@@ -808,6 +862,7 @@ private:
     const int m_threadCount = 1;
     std::mutex m_mutex;
     std::condition_variable m_available;
+    std::condition_variable m_spaceAvailable;
     std::condition_variable m_done;
     std::deque<SaveTask> m_tasks;
     std::vector<std::thread> m_workers;
@@ -1219,7 +1274,7 @@ sgct::config::Cluster createGpuCluster(const StitchJob &job)
     window.resolution = sgct::ivec2{ job.resolution, job.resolution };
     window.isFullScreen = false;
     window.alpha = job.alpha;
-    window.msaa = 1;
+    window.msaa = std::clamp(job.msaa, 1, 64);
     window.useFxaa = job.fxaa;
     window.alwaysRender = true;
     window.takeScreenshot = true;
@@ -1243,8 +1298,9 @@ sgct::config::Cluster createGpuCluster(const StitchJob &job)
     return cluster;
 }
 
-bool runSgctOpenGlStitchJob(const StitchJob &job)
+bool runSgctOpenGlStitchJob(const StitchJob &job, bool &framesSkipped)
 {
+    framesSkipped = false;
     if (job.textures.size() < 4) {
         return false;
     }
@@ -1262,10 +1318,14 @@ bool runSgctOpenGlStitchJob(const StitchJob &job)
     for (std::size_t index = 0; index < state.rotations.size(); ++index) {
         state.rotations[index] = gpuRotationFromDegrees(job.rotations[index]);
     }
+    const std::vector<int> outputOffsets = buildOutputOffsets(job, state.frameIndices);
     for (int frameOffset = 0; frameOffset < state.totalFrames; ++frameOffset) {
-        const int inputFrame = state.frameIndices[static_cast<std::size_t>(frameOffset)];
-        const int outputFrame = job.outputStart + outputOffsetForFrame(job, inputFrame, frameOffset);
-        state.finalOutputs.push_back(outputFramePath(job.leftOutput, job, outputFrame, state.totalFrames));
+        const int outputFrame = job.outputStart + outputOffsets[static_cast<std::size_t>(frameOffset)];
+        // A custom frame list renders a subset of the -seq range, so number it like the full range
+        const int numberingCount = job.frameIndices.empty()
+            ? state.totalFrames
+            : std::max(state.totalFrames, (std::abs(job.stop - job.start) / std::max(1, job.steps)) + 1);
+        state.finalOutputs.push_back(outputFramePath(job.leftOutput, job, outputFrame, numberingCount));
     }
 
     sgct::Configuration configuration;
@@ -1318,6 +1378,7 @@ bool runSgctOpenGlStitchJob(const StitchJob &job)
     }
     if (!state.failedIndices.empty()) {
         std::cout << "Failed indices: " << joinFrameIndices(state.failedIndices) << "\n" << std::flush;
+        framesSkipped = true;
     }
     return rendered && saved && !state.readbackFailed;
 }
@@ -1521,7 +1582,7 @@ bool validateTextureSequences(const StitchJob &job)
     return ok;
 }
 
-int runStitchJob(const StitchJob &job)
+int runStitchJob(StitchJob job)
 {
     std::cout << "C-Stitch node mode\n";
     std::cout << "Fisheye FOV: " << job.fisheyeFov << " deg, dome diameter: " << job.domeDiameter << " m, eye separation: " << job.eyeSeparation << " m\n";
@@ -1550,8 +1611,12 @@ int runStitchJob(const StitchJob &job)
         std::cerr << "Combined stereo node jobs are not supported. Launch separate --node jobs with -eye left and -eye right.\n";
         return EXIT_FAILURE;
     }
-    if (job.fisheyeFov > 180.0) {
-        std::cerr << "Warning: four-face SGCT fisheye input only fully covers up to 180 degrees; missing regions above 180 degrees render transparent/black.\n";
+    if (job.fisheyeFov > MaxFourFaceFisheyeFov) {
+        // Four input faces only cover a hemisphere. Above 180 degrees SGCT switches to a five/six-face
+        // cube with a different orientation, which the four-face input cannot feed
+        std::cerr << std::format("Warning: fisheye FOV {} deg exceeds what four cubemap faces cover; clamping to {} deg.\n",
+            job.fisheyeFov, MaxFourFaceFisheyeFov);
+        job.fisheyeFov = MaxFourFaceFisheyeFov;
     }
 
     if (job.verifyOnly) {
@@ -1559,12 +1624,14 @@ int runStitchJob(const StitchJob &job)
     }
 
     std::cout << "Using SGCT OpenGL stitch pipeline\n" << std::flush;
-    if (!runSgctOpenGlStitchJob(job)) {
+    bool framesSkipped = false;
+    if (!runSgctOpenGlStitchJob(job, framesSkipped)) {
         std::cerr << "SGCT OpenGL stitch pipeline failed.\n";
         return EXIT_FAILURE;
     }
 
-    return EXIT_SUCCESS;
+    // Distinct from failure: everything that loaded was rendered, but the output is incomplete
+    return framesSkipped ? ExitCodeFramesSkipped : EXIT_SUCCESS;
 }
 
 } // namespace

@@ -312,15 +312,15 @@ Dialog {
                     font.bold: true
                 }
                 Label {
-                    text: qsTr("  • {0}/{1}/").arg(outputDirectoryField.text).arg(outputNameField.text)
+                    text: qsTr("  • %1/%2/").arg(outputDirectoryField.text).arg(outputNameField.text)
                     opacity: 0.85
                 }
                 Label {
-                    text: qsTr("  • {0}/{1}_L/").arg(outputDirectoryField.text).arg(outputNameField.text)
+                    text: qsTr("  • %1/%2_L/").arg(outputDirectoryField.text).arg(outputNameField.text)
                     opacity: 0.85
                 }
                 Label {
-                    text: qsTr("  • {0}/{1}_R/").arg(outputDirectoryField.text).arg(outputNameField.text)
+                    text: qsTr("  • %1/%2_R/").arg(outputDirectoryField.text).arg(outputNameField.text)
                     opacity: 0.85
                 }
 
@@ -353,7 +353,7 @@ Dialog {
                 CheckBox { id: cubicCheck; Kirigami.FormData.label: qsTr("Filtering:"); text: qsTr("Use cubic filtering") }
                 CheckBox { id: autoDetectCheck; Kirigami.FormData.label: qsTr("Detection:"); text: qsTr("Automatic face detection") }
 
-                SpinBox { id: fisheyeFovSpin; Kirigami.FormData.label: qsTr("Fisheye FOV (deg):"); from: 1; to: 360; editable: true }
+                SpinBox { id: fisheyeFovSpin; Kirigami.FormData.label: qsTr("Fisheye FOV (deg):"); from: 1; to: 180; editable: true }
                 SpinBox { id: domeDiameterSpin; Kirigami.FormData.label: qsTr("Dome diameter (m):"); from: 1; to: 10000; editable: true; textFromValue: function(value, locale) { return Number(value / 100).toLocaleString(locale, "f", 2) }; valueFromText: function(text, locale) { return Math.round(Number.fromLocaleString(locale, text) * 100) } }
                 SpinBox { id: eyeSeparationSpin; Kirigami.FormData.label: qsTr("Eye separation (m):"); from: 0; to: 500; editable: true; textFromValue: function(value, locale) { return Number(value / 1000).toLocaleString(locale, "f", 3) }; valueFromText: function(text, locale) { return Math.round(Number.fromLocaleString(locale, text) * 1000) } }
                 ComboBox { id: resolutionCombo; Kirigami.FormData.label: qsTr("Resolution (px):"); model: [256, 512, 1024, 2048, 3072, 4096, 8192]; displayText: currentValue + "x" + currentValue + " px"; delegate: ItemDelegate { text: modelData + "x" + modelData + " px"; width: ListView.view.width } }

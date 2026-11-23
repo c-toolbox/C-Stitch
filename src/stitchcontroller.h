@@ -80,6 +80,7 @@ class StitchController : public QObject {
     Q_PROPERTY(bool internalQueueRunning READ isInternalQueueRunning WRITE setInternalQueueRunning NOTIFY internalQueueRunningChanged)
     Q_PROPERTY(int internalQueueSize READ internalQueueSize NOTIFY internalQueueChanged)
     Q_PROPERTY(QStringList internalQueuedJobs READ internalQueuedJobs NOTIFY internalQueueChanged)
+    Q_PROPERTY(QStringList internalQueueStatuses READ internalQueueStatuses NOTIFY internalQueueChanged)
     Q_PROPERTY(int runningJobIndex READ runningJobIndex NOTIFY runningJobIndexChanged)
     Q_PROPERTY(int editingInternalQueueIndex READ editingInternalQueueIndex NOTIFY editingInternalQueueIndexChanged)
 
@@ -203,9 +204,6 @@ public:
     Q_INVOKABLE bool isCJobConnected() const;
     Q_INVOKABLE void launchNextFromQueue();  // Launch next queued job
 
-    // Returns list of output paths that will be created for each eye type
-    QStringList outputPaths() const;
-
     // C-Job methods
     Q_INVOKABLE bool isCJobEnabled() const { return m_cjobEnabled; }
     Q_INVOKABLE void setCJobEnabled(bool enabled);
@@ -217,7 +215,8 @@ public:
     Q_INVOKABLE void setInternalQueueRunning(bool running);
     int internalQueueSize() const { return m_queue.size(); }
     QStringList internalQueuedJobs() const;
-    int runningJobIndex() const { return m_runningJobIndex; }
+    QStringList internalQueueStatuses() const;
+    int runningJobIndex() const;
     int editingInternalQueueIndex() const { return m_editingInternalQueueIndex; }
 
 Q_SIGNALS:
@@ -259,6 +258,7 @@ private:
         QByteArray standardErrorBuffer;
         int completedFrames = 0;
         int totalFrames = 0;
+        QVector<int> failedFrames;  // Input indices the node reported as FailedFrame
         bool failed = false;
         bool finishing = false;
     };
@@ -317,15 +317,22 @@ private:
     bool canEditInternalQueue() const;
     static QJsonObject jobInfoToJson(const JobInfo &info);
     static bool jobInfoFromJson(const QJsonObject &json, JobInfo *info, QString *error);
-    QStringList buildArguments(StitchEye eye = StitchEye::Mono, bool verifyOnly = false) const;
-    QVector<ProcessLaunch> buildLaunches(bool verifyOnly = false) const;
+    // Launches are built from a JobInfo rather than from the UI state, so queued and C-Job jobs
+    // run with their own settings without touching what the user is editing
+    static QStringList buildArguments(const JobInfo &job, StitchEye eye, bool verifyOnly);
+    static QVector<ProcessLaunch> buildLaunches(const JobInfo &job, bool verifyOnly);
+    static int expectedFrameCount(const JobInfo &job);
     int expectedFrameCount() const;
+    bool startJob(const JobInfo &job, bool verifyOnly, const QString &queueJobId = QString(), const QString &cjobJobId = QString());
+    void finishJob();
+    int queueIndexOf(const QString &jobId) const;
+    int nextPendingQueueIndex() const;
     static QString quoteArgument(const QString &argument);
     static QString normalizedPath(QString path);
     static QString cleanNativePath(const QString &path);
     static QString absolutePathFromWorkingDirectory(const QString &path);
     void startNodeProcess(const ProcessLaunch &launch);
-    void startNodeProcesses(QVector<ProcessLaunch> launches);
+    void startNodeProcesses(const JobInfo &job, QVector<ProcessLaunch> launches);
     void finishNodeProcess(ProcessState *state, int exitCode, QProcess::ExitStatus exitStatus);
     void handleProcessOutput(ProcessState *state, QProcess::ProcessChannel channel);
     void processOutputLine(ProcessState *state, const QString &line, QProcess::ProcessChannel channel);
@@ -339,7 +346,7 @@ private:
     bool setFaceValue(QString &target, const QString &path);
     bool completeCubemapFacesFromPath(const QString &path);
     static QString extractFilenameStem(const QString &filePath);
-    bool validateLaunchInputs();
+    bool validateLaunchInputs(const JobInfo &job);
     QString firstSequencePath() const;
     QString generateJobName() const;
 
@@ -391,12 +398,15 @@ private:
     int m_topRotation = 0;
     int m_bottomRotation = 0;
     bool m_internalQueueRunning = false;  // Internal queue auto-start state
-    int m_runningJobIndex = -1;  // Index of currently running job in queue (-1 = none)
+    QString m_runningQueueJobId;  // Job ID of the queue entry being stitched (empty = not from the queue)
+    bool m_abortRequested = false;
+    QVector<int> m_runFailedFrames;  // FailedFrame indices collected across the processes of one run
     int m_editingInternalQueueIndex = -1;
     bool m_sequenceIndexing = false;
     int m_sequenceIndexRequestId = 0;
     bool m_applyingApplicationSettings = false;
     QString m_sequenceStatus = QStringLiteral("No sequence indexed.");
+    QStringList m_logLines;  // Bounded; m_logText is rebuilt from it
     QString m_logText;
     QVector<ProcessState *> m_activeProcesses;
     QElapsedTimer m_elapsedTimer;

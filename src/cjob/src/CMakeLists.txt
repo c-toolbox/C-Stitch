@@ -6,6 +6,10 @@
 # --- C-Job (Job Queue Server Application) ---
 qt_add_executable(C-Job)
 
+# Single source of the C-Job version (window title, application version, About)
+set(CJOB_VERSION 1.1.0)
+target_compile_definitions(C-Job PRIVATE CJOB_VERSION="${CJOB_VERSION}")
+
 set(CJOB_SOURCE_FILES
     cjobmain.cpp
     cjobapplication.cpp
@@ -100,3 +104,7 @@ target_link_libraries(C-Job PRIVATE ${CJOB_LIBRARIES})
 target_compile_features(C-Job PRIVATE cxx_std_23)
 
 install(TARGETS C-Job DESTINATION ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
+
+if(CSTITCH_INSTALL_TO_CSLICE)
+    install(TARGETS C-Job RUNTIME DESTINATION "${CSTITCH_CSLICE_INSTALL_DIR}/${KDE_INSTALL_BINDIR}")
+endif()

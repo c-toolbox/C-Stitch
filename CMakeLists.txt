@@ -92,8 +92,22 @@ else()
     set(CMAKE_VS_INCLUDE_INSTALL_TO_DEFAULT_BUILD 0)
 endif()
 
+# C-Raftkit: also install C-Stitch/C-Job into a C-Slice install tree (packaged by C-Slice's BUILD_CRAFTKIT)
+option(CSTITCH_INSTALL_TO_CSLICE "Also install C-Stitch and C-Job into a C-Slice install folder (for C-Raftkit)" OFF)
+get_filename_component(_cstitch_default_cslice_install "${C_STITCH_SOURCE_PARENT}/../C-Slice/install" ABSOLUTE)
+set(CSTITCH_CSLICE_INSTALL_DIR "${_cstitch_default_cslice_install}" CACHE PATH "C-Slice install prefix to also install C-Stitch into")
+if(CSTITCH_INSTALL_TO_CSLICE)
+    message(STATUS "C-Stitch will also be installed into C-Slice install folder: ${CSTITCH_CSLICE_INSTALL_DIR}")
+endif()
+
 set(CSTITCH_SGCT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/sgct" CACHE PATH "Path to an SGCT source checkout")
-set(CSTITCH_WUFFS_ROOT "D:/Google/wuffs" CACHE PATH "Path to the Wuffs source checkout")
+# Default: $ENV{WUFFS_ROOT}, else a "wuffs" checkout next to this repository
+if(DEFINED ENV{WUFFS_ROOT})
+    set(_cstitch_default_wuffs_root "$ENV{WUFFS_ROOT}")
+else()
+    get_filename_component(_cstitch_default_wuffs_root "${CMAKE_CURRENT_SOURCE_DIR}/../wuffs" ABSOLUTE)
+endif()
+set(CSTITCH_WUFFS_ROOT "${_cstitch_default_wuffs_root}" CACHE PATH "Path to the Wuffs source checkout")
 set(CSTITCH_WUFFS_RELEASE_DIR "${CSTITCH_WUFFS_ROOT}/release/c")
 
 feature_summary(WHAT ALL FATAL_ON_MISSING_REQUIRED_PACKAGES)

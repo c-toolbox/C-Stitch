@@ -52,8 +52,8 @@ QGuiApplication *createApplication(int &argc, char **argv)
     QGuiApplication::setOrganizationName(QStringLiteral("Visualization Center C"));
     QGuiApplication::setOrganizationDomain(QStringLiteral("github.com/c-toolbox/C-Job"));
     QGuiApplication::setApplicationName(QStringLiteral("C-Job"));
-    QGuiApplication::setApplicationDisplayName(QStringLiteral("C-Job 1.0.0"));
-    QGuiApplication::setApplicationVersion(QStringLiteral("1.0.0"));
+    QGuiApplication::setApplicationDisplayName(QStringLiteral("C-Job " CJOB_VERSION));
+    QGuiApplication::setApplicationVersion(QStringLiteral(CJOB_VERSION));
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
 
     QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
@@ -177,5 +177,5 @@ CJobServer *CJobApplication::server()
 
 QString CJobApplication::version() const
 {
-    return QStringLiteral("1.0.0");
+    return QStringLiteral(CJOB_VERSION);
 }

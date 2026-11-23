@@ -101,11 +101,18 @@ void CJobServer::onNewConnection()
         qCInfo(cjobServer) << "New client connected";
         connect(cjobSocket, &CJobSocket::socketClosed, this, [this](CJobSocket *s) {
             m_sockets.removeOne(s);
-            QString instanceId = s->instanceId();
-            if (!instanceId.isEmpty()) {
+            const QString instanceId = s->instanceId();
+            if (!instanceId.isEmpty() && m_instances.value(instanceId) == s) {
                 m_instances.remove(instanceId);
+                Q_EMIT instancesChanged();
             }
-            delete s;
+            s->deleteLater();
+
+            // The instance running the current job is gone and will never report completion
+            if (m_processing && !instanceId.isEmpty() && m_jobs.value(m_currentJobId).instanceId == instanceId) {
+                appendLog(QStringLiteral("Instance %1 disconnected while running job %2").arg(instanceId, m_currentJobId));
+                completeCurrentJob(m_currentJobId, QStringLiteral("failed"));
+            }
         });
         m_sockets.append(cjobSocket);
     }
@@ -168,7 +175,12 @@ void CJobServer::addJobToQueueWithName(const QString &instanceId, const QString 
 {
     // Add job to queue if not already present and not currently processing
     if (m_jobQueue.contains(jobId)) {
-        qCWarning(cjobServer) << "Job already in queue:" << jobId;
+        // A reconnecting instance resubmits its jobs under its new instance ID
+        if (m_jobs.contains(jobId) && m_jobs[jobId].instanceId != instanceId) {
+            m_jobs[jobId].instanceId = instanceId;
+            Q_EMIT jobsChanged();
+        }
+        qCInfo(cjobServer) << "Job already in queue:" << jobId;
         return;
     }
 
@@ -286,41 +298,28 @@ void CJobServer::reorderJobQueue(int from, int to)
 
 void CJobServer::startNextJob()
 {
-    if (m_processing || m_jobQueue.isEmpty()) {
-        return;
-    }
-
-    // Get next job from queue
-    QString jobId = m_jobQueue.takeFirst();
-    
-    // Find which instance submitted this job
+    // Only the instance that submitted a job holds its settings, so a job is dispatched to
+    // that instance or not at all. Handing it to another instance would render it with
+    // whatever that instance currently has loaded.
+    QString jobId;
     QString submittingInstanceId;
-    if (m_jobs.contains(jobId)) {
-        submittingInstanceId = m_jobs[jobId].instanceId;
-    }
-
-    // For now, assign to the submitting instance
-    // In future, could implement load balancing across instances
     CJobSocket *targetSocket = nullptr;
-    if (!submittingInstanceId.isEmpty() && m_instances.contains(submittingInstanceId)) {
-        targetSocket = m_instances[submittingInstanceId];
-    } else {
-        // Fall back to any available instance
-        for (auto it = m_instances.begin(); it != m_instances.end(); ++it) {
-            targetSocket = it.value();
+    while (!m_processing && !m_jobQueue.isEmpty()) {
+        jobId = m_jobQueue.takeFirst();
+        submittingInstanceId = m_jobs.value(jobId).instanceId;
+        targetSocket = m_instances.value(submittingInstanceId, nullptr);
+        if (targetSocket && targetSocket->socket() && targetSocket->socket()->isOpen()) {
             break;
         }
-    }
-
-    if (!targetSocket) {
-        qCWarning(cjobServer) << "No available instances for job:" << jobId;
-        appendLog(QStringLiteral("Job %1 failed: no available instances").arg(jobId));
-        
-        // Mark job as failed and try next
+        targetSocket = nullptr;
+        qCWarning(cjobServer) << "Submitting instance is not connected for job:" << jobId;
+        appendLog(QStringLiteral("Job %1 failed: submitting instance %2 is not connected").arg(jobId, submittingInstanceId));
         if (m_jobs.contains(jobId)) {
             m_jobs[jobId].status = QStringLiteral("Failed");
         }
-        startNextJob();  // Try next job in queue
+        Q_EMIT jobsChanged();
+    }
+    if (!targetSocket) {
         return;
     }
 
@@ -342,18 +341,24 @@ void CJobServer::startNextJob()
     Q_EMIT jobLaunched(jobId, submittingInstanceId);
 }
 
-void CJobServer::completeCurrentJob()
+void CJobServer::completeCurrentJob(const QString &jobId, const QString &status)
 {
     if (!m_processing) {
         return;
     }
+    // A stale or foreign completion must not end the job that is actually running
+    if (!jobId.isEmpty() && jobId != m_currentJobId) {
+        qCWarning(cjobServer) << "Ignoring completion for" << jobId << "while running" << m_currentJobId;
+        return;
+    }
 
-    qCInfo(cjobServer) << "Current job complete:" << m_currentJobId;
-    appendLog(QStringLiteral("Job %1 completed").arg(m_currentJobId));
+    const QString finalStatus = status == QLatin1String("failed") ? QStringLiteral("Failed")
+        : (status == QLatin1String("aborted") ? QStringLiteral("Aborted") : QStringLiteral("Complete"));
+    qCInfo(cjobServer) << "Current job finished:" << m_currentJobId << finalStatus;
+    appendLog(QStringLiteral("Job %1 %2").arg(m_currentJobId, finalStatus.toLower()));
 
-    // Update job status
     if (m_jobs.contains(m_currentJobId)) {
-        m_jobs[m_currentJobId].status = QStringLiteral("Complete");
+        m_jobs[m_currentJobId].status = finalStatus;
     }
 
     // Clear current job state
@@ -475,7 +480,18 @@ void CJobServer::appendLog(const QString &message)
         return;
     }
     
+    constexpr qsizetype maxLogLines = 5000;
     m_logLines.append(trimmed);
-    m_logText = m_logLines.join(QLatin1Char('\n'));
+    if (m_logLines.size() > maxLogLines) {
+        // Drop the oldest tenth at once so the text is rebuilt rarely, not on every line
+        m_logLines.remove(0, m_logLines.size() - maxLogLines + maxLogLines / 10);
+        m_logText = m_logLines.join(QLatin1Char('\n'));
+    }
+    else {
+        if (!m_logText.isEmpty()) {
+            m_logText += QLatin1Char('\n');
+        }
+        m_logText += trimmed;
+    }
     Q_EMIT logTextChanged();
 }

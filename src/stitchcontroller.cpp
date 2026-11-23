@@ -101,10 +101,27 @@ int normalizedCubemapThreadCount(int threadCount)
     return std::max(4, (clamped / 4) * 4);
 }
 
+// Upper bound on the frames a custom list may expand to. The list is parsed on the UI thread
+// (it feeds the command-line preview), so a typo like 0..100000000 must not stall it.
+constexpr qsizetype MaxCustomFrames = 1000000;
+
 QVector<int> parseCustomFrameList(const QString &text)
 {
+    static const QRegularExpression separators(QStringLiteral("[,;\\s]+"));
     QVector<int> frames;
-    const QStringList tokens = text.split(QRegularExpression(QStringLiteral("[,;\\s]+")), Qt::SkipEmptyParts);
+    QSet<int> seen;
+    auto add = [&frames, &seen](int frame) {
+        if (frames.size() >= MaxCustomFrames) {
+            return false;
+        }
+        if (!seen.contains(frame)) {
+            seen.insert(frame);
+            frames.push_back(frame);
+        }
+        return true;
+    };
+
+    const QStringList tokens = text.split(separators, Qt::SkipEmptyParts);
     for (const QString &rawToken : tokens) {
         const QString token = rawToken.trimmed();
         const qsizetype rangeIndex = token.indexOf(QStringLiteral(".."));
@@ -116,10 +133,10 @@ QVector<int> parseCustomFrameList(const QString &text)
             if (!firstOk || !lastOk) {
                 continue;
             }
-            const int direction = last >= first ? 1 : -1;
-            for (int frame = first; frame != last + direction; frame += direction) {
-                if (!frames.contains(frame)) {
-                    frames.push_back(frame);
+            const qint64 direction = last >= first ? 1 : -1;
+            for (qint64 frame = first; frame != static_cast<qint64>(last) + direction; frame += direction) {
+                if (!add(static_cast<int>(frame))) {
+                    return frames;
                 }
             }
             continue;
@@ -127,12 +144,35 @@ QVector<int> parseCustomFrameList(const QString &text)
 
         bool ok = false;
         const int frame = token.toInt(&ok);
-        if (ok && !frames.contains(frame)) {
-            frames.push_back(frame);
+        if (ok && !add(frame)) {
+            return frames;
         }
     }
     return frames;
 }
+
+QString joinFrameList(const QVector<int> &frames)
+{
+    QStringList parts;
+    parts.reserve(frames.size());
+    for (int frame : frames) {
+        parts << QString::number(frame);
+    }
+    return parts.join(QLatin1Char(','));
+}
+
+// Face folder tokens must stand alone in the folder name ("LL", "cube_LL", "LL-v2"), so short
+// codes like "LT" or "LL" don't match ordinary words such as "results" or "small"
+bool folderNameHasToken(const QString &folderName, const QString &token)
+{
+    const QRegularExpression re(
+        QStringLiteral("(^|[^A-Za-z0-9])%1([^A-Za-z0-9]|$)").arg(QRegularExpression::escape(token)),
+        QRegularExpression::CaseInsensitiveOption);
+    return re.match(folderName).hasMatch();
+}
+
+constexpr int ExitCodeFramesSkipped = 2;  // Node finished, but some frames could not be loaded
+constexpr qsizetype MaxLogLines = 5000;
 
 } // namespace
 
@@ -255,16 +295,12 @@ QString StitchController::extractFilenameStem(const QString &filePath)
         fileName = fileName.left(match.capturedStart());
     }
 
-    // Now strip everything after the first special character, space, or digit sequence
-    // that separates meaningful name from metadata
-    // We want to keep only: letters, digits (at start), and common name chars like / . _ -
-    // Stop at: spaces, or sequences like "_001", ".left.", etc.
-    
-    // Find the first occurrence of a separator followed by something that looks 
-    // like eye designation, face name, or index marker
-    QRegularExpression stemRe(QStringLiteral("([_.\\-])([a-zA-Z]+|[0-9])"));
-    match = stemRe.match(fileName);
-    if (match.hasMatch()) {
+    // Then strip trailing eye/face designations such as "_L", ".left" or "_LEFT_Top", so
+    // "Dome_Show_Intro_LL_0001" becomes "Dome_Show_Intro" rather than just "Dome"
+    static const QRegularExpression designationRe(
+        QStringLiteral("([_.\\-])(left|right|top|bottom|front|back|mono|stereo|eye|l|r|t|b|ll|lr|lt|lb|rl|rr|rt|rb)$"),
+        QRegularExpression::CaseInsensitiveOption);
+    for (match = designationRe.match(fileName); match.hasMatch(); match = designationRe.match(fileName)) {
         fileName = fileName.left(match.capturedStart());
     }
 
@@ -342,7 +378,7 @@ bool StitchController::completeCubemapFacesFromPath(const QString &path)
             const QString& patternDir = pattern.faces[i].directory;
             // Check if any subdirectory name contains this pattern string
             for (const QString& subdir : subdirectories) {
-                if (subdir.contains(patternDir, Qt::CaseInsensitive)) {
+                if (folderNameHasToken(subdir, patternDir)) {
                     patternMatch = true;
                     break;
                 }
@@ -364,7 +400,7 @@ bool StitchController::completeCubemapFacesFromPath(const QString &path)
                 // Find a subdirectory that contains this pattern string
                 QString foundSubdir;
                 for (const QString& subdir : subdirectories) {
-                    if (subdir.contains(patternDir, Qt::CaseInsensitive)) {
+                    if (folderNameHasToken(subdir, patternDir)) {
                         foundSubdir = subdir;
                         break;
                     }
@@ -389,9 +425,9 @@ bool StitchController::completeCubemapFacesFromPath(const QString &path)
                 changed = setFaceValue(*face.target, QDir::toNativeSeparators(candidate.absoluteFilePath())) || changed;
             }
 
-            // Enable stereo mode if all right-eye faces are present
-            if (hasRightEyeFaces && !m_stereo) {
-                m_stereo = true;
+            // Stereo follows whether the matched layout has a complete right-eye cubemap
+            if (hasRightEyeFaces != m_stereo) {
+                m_stereo = hasRightEyeFaces;
                 changed = true;
                 Q_EMIT stitchSettingsChanged();
             }
@@ -508,7 +544,8 @@ void StitchController::setAutoDetectCubemapFaces(bool autoDetect)
 double StitchController::fisheyeFov() const { return m_fisheyeFov; }
 void StitchController::setFisheyeFov(double fov)
 {
-    const double value = std::clamp(fov, 1.0, 360.0);
+    // Four cubemap faces cover a hemisphere at most; the node clamps to the same limit
+    const double value = std::clamp(fov, 1.0, 180.0);
     if (qFuzzyCompare(m_fisheyeFov, value)) return;
     m_fisheyeFov = value;
     Q_EMIT stitchSettingsChanged();
@@ -748,7 +785,7 @@ QString StitchController::elapsedTime() const { return formattedElapsedTime(); }
 QString StitchController::remainingTime() const { return formattedRemainingTime(); }
 QString StitchController::logText() const { return m_logText; }
 
-QStringList StitchController::buildArguments(StitchEye eye, bool verifyOnly) const
+QStringList StitchController::buildArguments(const JobInfo &job, StitchEye eye, bool verifyOnly)
 {
     QStringList arguments;
     
@@ -759,8 +796,8 @@ QStringList StitchController::buildArguments(StitchEye eye, bool verifyOnly) con
     // Left:  C:/output/myproject/left/      -> contains stitched_L.png
     // Right: C:/output/myproject/right/     -> contains stitched_R.png
     
-    const QString outputName = m_outputName.trimmed().isEmpty() ? QStringLiteral("stitched") : m_outputName;
-    const QDir outputRoot(absolutePathFromWorkingDirectory(m_outputDirectory));
+    const QString outputName = job.outputName.trimmed().isEmpty() ? QStringLiteral("stitched") : job.outputName;
+    const QDir outputRoot(absolutePathFromWorkingDirectory(job.outputDirectory));
     
     // Get the appropriate subdirectory for this eye type
     const QString subDir = [eye]() -> QString {
@@ -792,35 +829,35 @@ QStringList StitchController::buildArguments(StitchEye eye, bool verifyOnly) con
     arguments << QStringLiteral("--node")
               << QStringLiteral("-leftPath") << cleanNativePath(outputFolder)
               << QStringLiteral("-eye") << (eye == StitchEye::Left ? QStringLiteral("left") : (eye == StitchEye::Right ? QStringLiteral("right") : QStringLiteral("mono")))
-              << QStringLiteral("-tex") << cleanNativePath(absolutePathFromWorkingDirectory(leftEye ? m_leftFace : m_rightLeftFace))
-              << QStringLiteral("-tex") << cleanNativePath(absolutePathFromWorkingDirectory(leftEye ? m_rightFace : m_rightRightFace))
-              << QStringLiteral("-tex") << cleanNativePath(absolutePathFromWorkingDirectory(leftEye ? m_topFace : m_rightTopFace))
-              << QStringLiteral("-tex") << cleanNativePath(absolutePathFromWorkingDirectory(leftEye ? m_bottomFace : m_rightBottomFace));
+              << QStringLiteral("-tex") << cleanNativePath(absolutePathFromWorkingDirectory(leftEye ? job.leftFace : job.rightLeftFace))
+              << QStringLiteral("-tex") << cleanNativePath(absolutePathFromWorkingDirectory(leftEye ? job.rightFace : job.rightRightFace))
+              << QStringLiteral("-tex") << cleanNativePath(absolutePathFromWorkingDirectory(leftEye ? job.topFace : job.rightTopFace))
+              << QStringLiteral("-tex") << cleanNativePath(absolutePathFromWorkingDirectory(leftEye ? job.bottomFace : job.rightBottomFace));
 
-    arguments << QStringLiteral("-start") << QString::number(m_outputStartIndex)
-              << QStringLiteral("-steps") << QString::number(m_steps)
-              << QStringLiteral("-seq") << QString::number(m_startIndex) << QString::number(m_stopIndex)
-              << QStringLiteral("-loadTextureAttemptsMax") << QString::number(m_loadTextureAttemptsMax)
-              << QStringLiteral("-loadTextureAttemptsSleep") << QString::number(m_loadTextureAttemptsSleep)
-              << QStringLiteral("-rot") << QString::number(m_leftRotation) << QString::number(m_rightRotation) << QString::number(m_topRotation) << QString::number(m_bottomRotation)
-              << QStringLiteral("-alpha") << QString::number(m_alpha ? 1 : 0)
+    arguments << QStringLiteral("-start") << QString::number(job.outputStartIndex)
+              << QStringLiteral("-steps") << QString::number(job.steps)
+              << QStringLiteral("-seq") << QString::number(job.startIndex) << QString::number(job.stopIndex)
+              << QStringLiteral("-loadTextureAttemptsMax") << QString::number(job.loadTextureAttemptsMax)
+              << QStringLiteral("-loadTextureAttemptsSleep") << QString::number(job.loadTextureAttemptsSleep)
+              << QStringLiteral("-rot") << QString::number(job.leftRotation) << QString::number(job.rightRotation) << QString::number(job.topRotation) << QString::number(job.bottomRotation)
+              << QStringLiteral("-alpha") << QString::number(job.alpha ? 1 : 0)
               << QStringLiteral("-stereo") << QStringLiteral("0")
-              << QStringLiteral("-fxaa") << QString::number(m_fxaa ? 1 : 0)
-              << QStringLiteral("-cubic") << QString::number(m_cubic ? 1 : 0)
-              << QStringLiteral("-fisheyeFov") << QString::number(m_fisheyeFov, 'f', 4)
-              << QStringLiteral("-eyeSep") << QString::number(m_eyeSeparation, 'f', 6)
-              << QStringLiteral("-diameter") << QString::number(m_domeDiameter, 'f', 6)
-              << QStringLiteral("-msaa") << QString::number(m_msaa)
-              << QStringLiteral("-res") << QString::number(m_resolution)
-              << QStringLiteral("-cubemap") << QString::number(m_cubemapResolution)
-              << QStringLiteral("-format") << m_format
-              << QStringLiteral("-compression") << QString::number(m_compression)
-              << QStringLiteral("-quality") << QString::number(m_quality)
-              << QStringLiteral("-loadingThreads") << QString::number(m_loadingThreads)
-              << QStringLiteral("-encodingThreads") << QString::number(m_encodingThreads);
+              << QStringLiteral("-fxaa") << QString::number(job.fxaa ? 1 : 0)
+              << QStringLiteral("-cubic") << QString::number(job.cubic ? 1 : 0)
+              << QStringLiteral("-fisheyeFov") << QString::number(job.fisheyeFov, 'f', 4)
+              << QStringLiteral("-eyeSep") << QString::number(job.eyeSeparation, 'f', 6)
+              << QStringLiteral("-diameter") << QString::number(job.domeDiameter, 'f', 6)
+              << QStringLiteral("-msaa") << QString::number(job.msaa)
+              << QStringLiteral("-res") << QString::number(job.resolution)
+              << QStringLiteral("-cubemap") << QString::number(job.cubemapResolution)
+              << QStringLiteral("-format") << job.format
+              << QStringLiteral("-compression") << QString::number(job.compression)
+              << QStringLiteral("-quality") << QString::number(job.quality)
+              << QStringLiteral("-loadingThreads") << QString::number(job.loadingThreads)
+              << QStringLiteral("-encodingThreads") << QString::number(job.encodingThreads);
 
-    if (!m_customFrameList.trimmed().isEmpty()) {
-        arguments << QStringLiteral("-indices") << m_customFrameList.trimmed();
+    if (!job.customFrameList.trimmed().isEmpty()) {
+        arguments << QStringLiteral("-indices") << job.customFrameList.trimmed();
     }
 
     if (verifyOnly) {
@@ -829,31 +866,43 @@ QStringList StitchController::buildArguments(StitchEye eye, bool verifyOnly) con
     return arguments;
 }
 
-int StitchController::expectedFrameCount() const
+namespace {
+int frameCountFor(const QString &customFrameList, int startIndex, int stopIndex, int steps)
 {
-    const QVector<int> customFrames = parseCustomFrameList(m_customFrameList);
+    const QVector<int> customFrames = parseCustomFrameList(customFrameList);
     if (!customFrames.isEmpty()) {
         return customFrames.size();
     }
-    const int first = std::min(m_startIndex, m_stopIndex);
-    const int last = std::max(m_startIndex, m_stopIndex);
-    return ((last - first) / std::max(1, m_steps)) + 1;
+    const int first = std::min(startIndex, stopIndex);
+    const int last = std::max(startIndex, stopIndex);
+    return ((last - first) / std::max(1, steps)) + 1;
+}
+} // namespace
+
+int StitchController::expectedFrameCount(const JobInfo &job)
+{
+    return frameCountFor(job.customFrameList, job.startIndex, job.stopIndex, job.steps);
 }
 
-QVector<StitchController::ProcessLaunch> StitchController::buildLaunches(bool verifyOnly) const
+int StitchController::expectedFrameCount() const
+{
+    return frameCountFor(m_customFrameList, m_startIndex, m_stopIndex, m_steps);
+}
+
+QVector<StitchController::ProcessLaunch> StitchController::buildLaunches(const JobInfo &job, bool verifyOnly)
 {
     QVector<ProcessLaunch> launches;
-    const int totalFrames = expectedFrameCount();
-    if (!m_stereo) {
-        launches.push_back({ buildArguments(StitchEye::Mono, verifyOnly), verifyOnly ? QStringLiteral("Verifying mono") : QStringLiteral("Launching mono"), totalFrames });
+    const int totalFrames = expectedFrameCount(job);
+    if (!job.stereo) {
+        launches.push_back({ buildArguments(job, StitchEye::Mono, verifyOnly), verifyOnly ? QStringLiteral("Verifying mono") : QStringLiteral("Launching mono"), totalFrames });
         return launches;
     }
 
-    if (m_stereoEye != QStringLiteral("right")) {
-        launches.push_back({ buildArguments(StitchEye::Left, verifyOnly), verifyOnly ? QStringLiteral("Verifying left eye") : QStringLiteral("Launching left eye"), totalFrames });
+    if (job.stereoEye != QStringLiteral("right")) {
+        launches.push_back({ buildArguments(job, StitchEye::Left, verifyOnly), verifyOnly ? QStringLiteral("Verifying left eye") : QStringLiteral("Launching left eye"), totalFrames });
     }
-    if (m_stereoEye != QStringLiteral("left")) {
-        launches.push_back({ buildArguments(StitchEye::Right, verifyOnly), verifyOnly ? QStringLiteral("Verifying right eye") : QStringLiteral("Launching right eye"), totalFrames });
+    if (job.stereoEye != QStringLiteral("left")) {
+        launches.push_back({ buildArguments(job, StitchEye::Right, verifyOnly), verifyOnly ? QStringLiteral("Verifying right eye") : QStringLiteral("Launching right eye"), totalFrames });
     }
     return launches;
 }
@@ -874,7 +923,7 @@ QString StitchController::commandLinePreview() const
     // The paths shown are passed to --node, which creates them when it starts
     
     QStringList output;
-    const QVector<ProcessLaunch> launches = buildLaunches(false);
+    const QVector<ProcessLaunch> launches = buildLaunches(currentJobInfo(), false);
     
     for (const ProcessLaunch &launch : launches) {
         output << launch.arguments.join(QLatin1Char(' '));
@@ -927,30 +976,37 @@ void StitchController::indexSequence(bool adoptDetectedRange)
                 QString dimensionLog;
                 if (result.dimensions.width > 0 && result.dimensions.height > 0) {
                     if (result.allMatch) {
-                        dimensionLog = QStringLiteral("All %1 frames have matching dimensions: %2x%3")
-                            .arg(result.count)
+                        dimensionLog = QStringLiteral("All %1 readable frames have matching dimensions: %2x%3")
+                            .arg(result.count - result.unreadableFrames)
                             .arg(result.dimensions.width)
                             .arg(result.dimensions.height);
+                        if (result.unreadableFrames > 0) {
+                            dimensionLog += QStringLiteral("; %1 frame(s) could not be read").arg(result.unreadableFrames);
+                        }
                     } else {
                         dimensionLog = QStringLiteral("Frame dimensions do not match. First frame: %1x%2")
                             .arg(result.dimensions.width)
                             .arg(result.dimensions.height);
                     }
 
-                    // Automatically set cubemap resolution from first frame's larger dimension
-                    const int detectedResolution = std::max(result.dimensions.width, result.dimensions.height);
-                    if (m_cubemapResolution != detectedResolution) {
-                        m_cubemapResolution = detectedResolution;
-                        Q_EMIT stitchSettingsChanged();
-                        dimensionLog += QStringLiteral(" (cubemap resolution set to %1)").arg(detectedResolution);
-                    }
+                    // Only a newly chosen sequence adopts detected resolutions. Re-indexing saved
+                    // settings at startup must keep the resolutions the user saved
+                    if (adoptDetectedRange) {
+                        // Cubemap resolution follows the first frame's larger dimension
+                        const int detectedResolution = std::max(result.dimensions.width, result.dimensions.height);
+                        if (m_cubemapResolution != detectedResolution) {
+                            m_cubemapResolution = detectedResolution;
+                            Q_EMIT stitchSettingsChanged();
+                            dimensionLog += QStringLiteral(" (cubemap resolution set to %1)").arg(detectedResolution);
+                        }
 
-                    // Automatically set output resolution to 4x cubemap resolution
-                    const int detectedOutputResolution = std::clamp(detectedResolution * 2, 256, 16384);
-                    if (m_resolution != detectedOutputResolution) {
-                        m_resolution = detectedOutputResolution;
-                        Q_EMIT stitchSettingsChanged();
-                        dimensionLog += QStringLiteral(", output resolution set to %1x%2").arg(detectedOutputResolution).arg(detectedOutputResolution);
+                        // Output resolution defaults to 2x the cubemap resolution
+                        const int detectedOutputResolution = std::clamp(detectedResolution * 2, 256, 16384);
+                        if (m_resolution != detectedOutputResolution) {
+                            m_resolution = detectedOutputResolution;
+                            Q_EMIT stitchSettingsChanged();
+                            dimensionLog += QStringLiteral(", output resolution set to %1x%2").arg(detectedOutputResolution).arg(detectedOutputResolution);
+                        }
                     }
                 } else {
                     dimensionLog = QStringLiteral("Could not determine image dimensions.");
@@ -974,82 +1030,71 @@ void StitchController::indexSequence(bool adoptDetectedRange)
     thread->start();
 }
 
-QStringList StitchController::outputPaths() const
+bool StitchController::validateLaunchInputs(const JobInfo &job)
 {
-    QStringList paths;
-    
-    // Helper to get subdirectory for eye type
-    auto getSubDir = [](StitchEye eye) -> QString {
-        switch (eye) {
-            case StitchEye::Mono: return StitchSettings::self()->monoSubDir();
-            case StitchEye::Left: return StitchSettings::self()->leftSubDir();
-            case StitchEye::Right: return StitchSettings::self()->rightSubDir();
-        }
-        return StitchSettings::self()->monoSubDir();
-    };
-    
-    const QString outputName = m_outputName.trimmed().isEmpty() ? QStringLiteral("stitched") : m_outputName;
-    const QDir outputRoot(absolutePathFromWorkingDirectory(m_outputDirectory));
-    
-    // Output paths for each eye type:
-    // C:/output/myproject/mono/stitched
-    // C:/output/myproject/left/stitched_L
-    // C:/output/myproject/right/stitched_R
-    if (!m_stereo || m_stereoEye != QStringLiteral("right")) {
-        QString path = outputRoot.filePath(outputName + QLatin1Char('/') + getSubDir(StitchEye::Mono) + QLatin1Char('/') + outputName);
-        paths << path;
-    }
-    if (m_stereo) {
-        if (m_stereoEye != QStringLiteral("right")) {
-            QString path = outputRoot.filePath(outputName + QLatin1Char('/') + getSubDir(StitchEye::Left) + QLatin1Char('/') + outputName + QStringLiteral("_L"));
-            paths << path;
-        }
-        if (m_stereoEye != QStringLiteral("left")) {
-            QString path = outputRoot.filePath(outputName + QLatin1Char('/') + getSubDir(StitchEye::Right) + QLatin1Char('/') + outputName + QStringLiteral("_R"));
-            paths << path;
-        }
-    }
-    
-    return paths;
-}
-
-bool StitchController::validateLaunchInputs()
-{
-    const bool needsLeftEye = !m_stereo || m_stereoEye != QStringLiteral("right");
-    const bool needsRightEye = m_stereo && m_stereoEye != QStringLiteral("left");
+    const bool needsLeftEye = !job.stereo || job.stereoEye != QStringLiteral("right");
+    const bool needsRightEye = job.stereo && job.stereoEye != QStringLiteral("left");
 
     if (needsLeftEye) {
-        const QStringList requiredLeft = { m_leftFace, m_rightFace, m_topFace, m_bottomFace };
+        const QStringList requiredLeft = { job.leftFace, job.rightFace, job.topFace, job.bottomFace };
         if (std::ranges::any_of(requiredLeft, [](const QString &path) { return path.trimmed().isEmpty(); })) {
             appendLog(QStringLiteral("Left/mono cubemap requires left, right, top, and bottom faces."));
             return false;
         }
     }
     if (needsRightEye) {
-        const QStringList requiredRight = { m_rightLeftFace, m_rightRightFace, m_rightTopFace, m_rightBottomFace };
+        const QStringList requiredRight = { job.rightLeftFace, job.rightRightFace, job.rightTopFace, job.rightBottomFace };
         if (std::ranges::any_of(requiredRight, [](const QString &path) { return path.trimmed().isEmpty(); })) {
             appendLog(QStringLiteral("Right-eye cubemap requires left, right, top, and bottom faces."));
             return false;
         }
     }
-    if (m_outputName.trimmed().isEmpty()) {
+    if (job.outputName.trimmed().isEmpty()) {
         appendLog(QStringLiteral("Output filename is required."));
         return false;
     }
-    if (m_outputDirectory.trimmed().isEmpty()) {
+    if (job.outputDirectory.trimmed().isEmpty()) {
         appendLog(QStringLiteral("Output directory is required."));
         return false;
     }
     return true;
 }
 
-void StitchController::startNodeProcesses(QVector<ProcessLaunch> launches)
+bool StitchController::startJob(const JobInfo &job, bool verifyOnly, const QString &queueJobId, const QString &cjobJobId)
 {
     if (running()) {
         appendLog(QStringLiteral("C-Stitch node is already running."));
-        return;
+        return false;
     }
-    if (!validateLaunchInputs()) {
+
+    m_abortRequested = false;
+    m_runFailedFrames.clear();
+    m_runningQueueJobId = queueJobId;
+    m_currentCJobJobId = cjobJobId;
+    if (!queueJobId.isEmpty()) {
+        const int index = queueIndexOf(queueJobId);
+        if (index >= 0) {
+            m_queue[index].status = QStringLiteral("Running");
+        }
+        Q_EMIT internalQueueChanged();
+    }
+    Q_EMIT runningJobIndexChanged();
+
+    startNodeProcesses(job, buildLaunches(job, verifyOnly));
+    if (running()) {
+        return true;
+    }
+
+    // Nothing started (invalid inputs or every process failed to start): settle the job now,
+    // since no process will finish and trigger it later
+    m_processFailure = true;
+    finishJob();
+    return false;
+}
+
+void StitchController::startNodeProcesses(const JobInfo &job, QVector<ProcessLaunch> launches)
+{
+    if (!validateLaunchInputs(job)) {
         return;
     }
 
@@ -1153,10 +1198,19 @@ void StitchController::finishNodeProcess(ProcessState *state, int exitCode, QPro
         state->standardErrorBuffer.clear();
     }
 
-    const bool ok = !state->failed && exitStatus == QProcess::NormalExit && exitCode == 0;
+    // Exit code 2 means the node finished but skipped frames it could not load. The frames it did
+    // render are on disk, so count them, but the run as a whole is not a success.
+    const bool normalExit = !state->failed && exitStatus == QProcess::NormalExit;
+    const bool ok = normalExit && exitCode == 0;
+    const bool framesSkipped = normalExit && exitCode == ExitCodeFramesSkipped;
     m_processFailure = m_processFailure || !ok;
-    if (ok) {
+    if (ok || framesSkipped) {
         m_finishedFrames += state->totalFrames;
+    }
+    for (int frame : std::as_const(state->failedFrames)) {
+        if (!m_runFailedFrames.contains(frame)) {
+            m_runFailedFrames.push_back(frame);
+        }
     }
     appendLog(QStringLiteral("%1 finished with exit code %2 (%3).").arg(state->launch.activity).arg(exitCode).arg(exitStatus == QProcess::NormalExit ? QStringLiteral("normal") : QStringLiteral("crashed")));
 
@@ -1169,48 +1223,121 @@ void StitchController::finishNodeProcess(ProcessState *state, int exitCode, QPro
         m_progressTimer.stop();
         m_progressCompleted = m_processFailure ? std::min(m_progressCompleted, m_progressTotal) : m_progressTotal;
         Q_EMIT runningChanged();
-        
-        // If we were processing a job from C-Job, notify the server that it's complete
-        if (!m_currentCJobJobId.isEmpty()) {
-            qCInfo(cjobClient) << "Job complete, notifying C-Job server";
-            
-            QJsonObject json;
-            json[QStringLiteral("type")] = QStringLiteral("complete_job");
-            json[QStringLiteral("job_id")] = m_currentCJobJobId;
-            
-            sendJsonToCJob(json);
-            m_currentCJobJobId.clear();
-        }
-        
-        // Remove the completed job from the queue at the running job index
-        if (!m_queue.isEmpty()) {
-            const int removeIndex = (m_runningJobIndex >= 0 && m_runningJobIndex < m_queue.size()) ? m_runningJobIndex : 0;
-            m_queue.remove(removeIndex);
-            
-            // Reset running job index after completion
-            if (m_runningJobIndex >= 0) {
-                m_runningJobIndex = -1;
-                Q_EMIT runningJobIndexChanged();
-            }
-            
-            Q_EMIT internalQueueChanged();
-            
-            // If internal queue is running and there are more jobs, start the next one
-            if (m_internalQueueRunning && !m_queue.isEmpty() && !m_cjobEnabled) {
-                qCInfo(cjobClient) << "Internal queue running - starting next job";
-                QMetaObject::invokeMethod(this, [this]() {
-                    launchNextFromQueue();
-                }, Qt::QueuedConnection);
-            }
-        } else {
-            // Queue is empty after removal - reset running index
-            if (m_runningJobIndex >= 0) {
-                m_runningJobIndex = -1;
-                Q_EMIT runningJobIndexChanged();
-            }
-        }
+        finishJob();
     }
     updateProgress();
+}
+
+void StitchController::finishJob()
+{
+    // Settles a finished run: reports it to C-Job and updates the queue entry it came from.
+    // A run that did not start from the queue (Stitch/Verify buttons) leaves the queue alone.
+    const bool aborted = m_abortRequested;
+    const bool succeeded = !m_processFailure && !aborted;
+    const QVector<int> failedFrames = m_runFailedFrames;
+    m_abortRequested = false;
+    m_runFailedFrames.clear();
+
+    if (!failedFrames.isEmpty()) {
+        appendLog(QStringLiteral("%1 frame(s) could not be loaded and were skipped: %2")
+            .arg(failedFrames.size()).arg(joinFrameList(failedFrames)));
+    }
+
+    if (!m_currentCJobJobId.isEmpty()) {
+        const QString status = succeeded ? QStringLiteral("completed")
+            : (aborted ? QStringLiteral("aborted") : QStringLiteral("failed"));
+        qCInfo(cjobClient) << "Job" << m_currentCJobJobId << "finished with status" << status;
+
+        QJsonObject json;
+        json[QStringLiteral("type")] = QStringLiteral("complete_job");
+        json[QStringLiteral("job_id")] = m_currentCJobJobId;
+        json[QStringLiteral("status")] = status;
+        sendJsonToCJob(json);
+        m_currentCJobJobId.clear();
+    }
+
+    if (m_runningQueueJobId.isEmpty()) {
+        return;
+    }
+
+    const QString jobId = m_runningQueueJobId;
+    m_runningQueueJobId.clear();
+    const int index = queueIndexOf(jobId);
+    if (index >= 0) {
+        if (succeeded) {
+            m_queue.remove(index);
+            m_storedJobs.remove(jobId);
+        }
+        else if (aborted) {
+            m_queue[index].status = QStringLiteral("Aborted");
+        }
+        else if (!failedFrames.isEmpty()) {
+            // Keep the job, narrowed to the frames that failed, so running it again only
+            // re-renders those (they keep their original output numbers)
+            JobInfo &job = m_queue[index];
+            job.customFrameList = joinFrameList(failedFrames);
+            job.progressTotal = failedFrames.size();
+            job.status = QStringLiteral("Failed frames");
+            m_storedJobs[jobId] = job;
+            appendLog(QStringLiteral("Queue job '%1' kept with its failed frames; run it again to retry them.").arg(job.jobName));
+        }
+        else {
+            m_queue[index].status = QStringLiteral("Failed");
+        }
+    }
+    Q_EMIT runningJobIndexChanged();
+    Q_EMIT internalQueueChanged();
+    Q_EMIT queueChanged();
+
+    if (!m_internalQueueRunning || m_cjobEnabled) {
+        return;
+    }
+    if (aborted) {
+        // An abort is a request to stop, not to move on to the next job
+        m_internalQueueRunning = false;
+        appendLog(QStringLiteral("Internal queue paused after abort."));
+        Q_EMIT internalQueueRunningChanged();
+        return;
+    }
+    if (nextPendingQueueIndex() >= 0) {
+        qCInfo(cjobClient) << "Internal queue running - starting next job";
+        QMetaObject::invokeMethod(this, [this]() {
+            launchNextFromQueue();
+        }, Qt::QueuedConnection);
+    }
+    else {
+        m_internalQueueRunning = false;
+        appendLog(QStringLiteral("Internal queue finished."));
+        Q_EMIT internalQueueRunningChanged();
+    }
+}
+
+int StitchController::queueIndexOf(const QString &jobId) const
+{
+    if (jobId.isEmpty()) {
+        return -1;
+    }
+    for (int index = 0; index < m_queue.size(); ++index) {
+        if (m_queue.at(index).jobId == jobId) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+int StitchController::nextPendingQueueIndex() const
+{
+    for (int index = 0; index < m_queue.size(); ++index) {
+        if (m_queue.at(index).status == QStringLiteral("Pending")) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+int StitchController::runningJobIndex() const
+{
+    return running() ? queueIndexOf(m_runningQueueJobId) : -1;
 }
 
 void StitchController::handleProcessOutput(ProcessState *state, QProcess::ProcessChannel channel)
@@ -1243,6 +1370,16 @@ void StitchController::processOutputLine(ProcessState *state, const QString &lin
         const QString message = trimmed.mid(QStringLiteral("CriticalError ").size()).trimmed();
         appendLog(message);
         state->failed = true;
+        return;
+    }
+    if (channel == QProcess::StandardOutput && parts.size() >= 2 && parts.at(0) == QStringLiteral("FailedFrame")) {
+        bool frameOk = false;
+        const int frame = parts.at(1).toInt(&frameOk);
+        if (frameOk && !state->failedFrames.contains(frame)) {
+            state->failedFrames.push_back(frame);
+        }
+        appendLog(QStringLiteral("[%1] Frame %2 skipped: %3").arg(state->launch.activity, parts.at(1),
+            trimmed.section(QLatin1Char(' '), 2).trimmed()));
         return;
     }
     if (trimmed.startsWith(QStringLiteral("VerificationWarning "))) {
@@ -1316,12 +1453,12 @@ QString StitchController::formattedRemainingTime() const
 
 void StitchController::verifyInputs()
 {
-    startNodeProcesses(buildLaunches(true));
+    startJob(currentJobInfo(), true);
 }
 
 void StitchController::launchStitch()
 {
-    startNodeProcesses(buildLaunches(false));
+    startJob(currentJobInfo(), false);
 }
 
 void StitchController::abortStitch()
@@ -1334,6 +1471,7 @@ void StitchController::abortStitch()
     m_progressTimer.stop();
     
     appendLog(QStringLiteral("Aborting active C-Stitch node process(es)."));
+    m_abortRequested = true;
     for (ProcessState *state : m_activeProcesses) {
         if (state && state->process && state->process->state() != QProcess::NotRunning) {
             // Use kill() instead of terminate() to force immediate termination
@@ -1355,6 +1493,7 @@ void StitchController::abortStitch()
 
 void StitchController::clearLog()
 {
+    m_logLines.clear();
     m_logText.clear();
     Q_EMIT logTextChanged();
 }
@@ -1414,10 +1553,18 @@ void StitchController::appendLog(const QString &message)
     if (trimmed.isEmpty()) {
         return;
     }
-    if (!m_logText.isEmpty()) {
-        m_logText += QLatin1Char('\n');
+    m_logLines.append(trimmed);
+    if (m_logLines.size() > MaxLogLines) {
+        // Drop the oldest tenth at once so the text is rebuilt rarely, not on every line
+        m_logLines.remove(0, m_logLines.size() - MaxLogLines + MaxLogLines / 10);
+        m_logText = m_logLines.join(QLatin1Char('\n'));
     }
-    m_logText += trimmed;
+    else {
+        if (!m_logText.isEmpty()) {
+            m_logText += QLatin1Char('\n');
+        }
+        m_logText += trimmed;
+    }
     Q_EMIT logTextChanged();
 }
 
@@ -1432,6 +1579,11 @@ void StitchController::connectToCJobServer()
 {
     if (m_cjobSocket && m_cjobSocket->isOpen()) {
         return;  // Already connected
+    }
+    if (m_cjobSocket) {
+        m_cjobSocket->abort();
+        m_cjobSocket->deleteLater();
+        m_cjobSocket = nullptr;
     }
 
     m_cjobSocket = new QLocalSocket(this);
@@ -1522,126 +1674,39 @@ void StitchController::processCJobMessage(const QString &message)
     QString type = obj[QStringLiteral("type")].toString();
 
     if (type == QLatin1String("launch_job")) {
-        QString jobId = obj[QStringLiteral("job_id")].toString();
-        if (!jobId.isEmpty()) {
-            qCInfo(cjobClient) << "Received launch command from C-Job for job:" << jobId;
-            
-            // Find the matching job in the queue by ID and set runningJobIndex so UI updates correctly
-            int runningIndex = -1;
-            for (int i = 0; i < m_queue.size(); ++i) {
-                if (m_queue[i].jobId == jobId) {
-                    runningIndex = i;
-                    break;
-                }
-            }
-            
-            // Store the current job ID and set the running index so UI updates correctly
-            m_currentCJobJobId = jobId;
-            m_runningJobIndex = runningIndex;
-            Q_EMIT runningJobIndexChanged();
-            
-            // Retrieve stored parameters by job ID and apply them before launching
-            JobInfo storedParams = retrieveStoredJob(jobId);
-            if (!storedParams.jobId.isEmpty()) {
-                qCInfo(cjobClient) << "Retrieved stored params for job:" << storedParams.jobName;
-                
-                // Temporarily store current settings to restore after launch
-                QString origLeftFace = m_leftFace;
-                QString origRightFace = m_rightFace;
-                QString origTopFace = m_topFace;
-                QString origBottomFace = m_bottomFace;
-                QString origRightLeftFace = m_rightLeftFace;
-                QString origRightRightFace = m_rightRightFace;
-                QString origRightTopFace = m_rightTopFace;
-                QString origRightBottomFace = m_rightBottomFace;
-                QString origOutputDirectory = m_outputDirectory;
-                QString origOutputName = m_outputName;
-                bool origStereo = m_stereo;
-                QString origStereoEye = m_stereoEye;
-                bool origAlpha = m_alpha;
-                bool origFxaa = m_fxaa;
-                bool origCubic = m_cubic;
-                double origFisheyeFov = m_fisheyeFov;
-                double origEyeSeparation = m_eyeSeparation;
-                double origDomeDiameter = m_domeDiameter;
-                int origResolution = m_resolution;
-                int origCubemapResolution = m_cubemapResolution;
-                int origMsaa = m_msaa;
-                QString origFormat = m_format;
-                int origCompression = m_compression;
-                int origQuality = m_quality;
-                int origLoadingThreads = m_loadingThreads;
-                int origEncodingThreads = m_encodingThreads;
-                int origStartIndex = m_startIndex;
-                int origStopIndex = m_stopIndex;
-                int origOutputStartIndex = m_outputStartIndex;
-                int origSteps = m_steps;
-                QString origCustomFrameList = m_customFrameList;
-                int origLoadTextureAttemptsMax = m_loadTextureAttemptsMax;
-                int origLoadTextureAttemptsSleep = m_loadTextureAttemptsSleep;
-                int origLeftRotation = m_leftRotation;
-                int origRightRotation = m_rightRotation;
-                int origTopRotation = m_topRotation;
-                int origBottomRotation = m_bottomRotation;
-
-                // Apply stored job parameters
-                applyJobInfo(storedParams);
-
-                // Launch the stitch with stored job parameters
-                launchStitch();
-
-                // Restore original settings after launch (queued to avoid signal conflicts)
-                QMetaObject::invokeMethod(this, [this, origLeftFace, origRightFace, origTopFace, origBottomFace,
-                    origRightLeftFace, origRightRightFace, origRightTopFace, origRightBottomFace,
-                    origOutputDirectory, origOutputName, origStereo, origStereoEye, origAlpha, origFxaa, origCubic,
-                    origFisheyeFov, origEyeSeparation, origDomeDiameter, origResolution, origCubemapResolution, origMsaa,
-                    origFormat, origCompression, origQuality, origLoadingThreads, origEncodingThreads,
-                    origStartIndex, origStopIndex, origOutputStartIndex, origSteps, origCustomFrameList,
-                    origLoadTextureAttemptsMax, origLoadTextureAttemptsSleep, origLeftRotation, origRightRotation,
-                    origTopRotation, origBottomRotation]() {
-                    setLeftFace(origLeftFace);
-                    setRightFace(origRightFace);
-                    setTopFace(origTopFace);
-                    setBottomFace(origBottomFace);
-                    setRightLeftFace(origRightLeftFace);
-                    setRightRightFace(origRightRightFace);
-                    setRightTopFace(origRightTopFace);
-                    setRightBottomFace(origRightBottomFace);
-                    setOutputDirectory(origOutputDirectory);
-                    setOutputName(origOutputName);
-                    setStereo(origStereo);
-                    setStereoEye(origStereoEye);
-                    setAlpha(origAlpha);
-                    setFxaa(origFxaa);
-                    setCubic(origCubic);
-                    setFisheyeFov(origFisheyeFov);
-                    setEyeSeparation(origEyeSeparation);
-                    setDomeDiameter(origDomeDiameter);
-                    setResolution(origResolution);
-                    setCubemapResolution(origCubemapResolution);
-                    setMsaa(origMsaa);
-                    setFormat(origFormat);
-                    setCompression(origCompression);
-                    setQuality(origQuality);
-                    setLoadingThreads(origLoadingThreads);
-                    setEncodingThreads(origEncodingThreads);
-                    setStartIndex(origStartIndex);
-                    setStopIndex(origStopIndex);
-                    setOutputStartIndex(origOutputStartIndex);
-                    setSteps(origSteps);
-                    setCustomFrameList(origCustomFrameList);
-                    setLoadTextureAttemptsMax(origLoadTextureAttemptsMax);
-                    setLoadTextureAttemptsSleep(origLoadTextureAttemptsSleep);
-                    setLeftRotation(origLeftRotation);
-                    setRightRotation(origRightRotation);
-                    setTopRotation(origTopRotation);
-                    setBottomRotation(origBottomRotation);
-                }, Qt::QueuedConnection);
-            } else {
-                qCWarning(cjobClient) << "No stored parameters found for job:" << jobId << "- launching with current settings";
-                launchStitch();
-            }
+        const QString jobId = obj[QStringLiteral("job_id")].toString();
+        if (jobId.isEmpty()) {
+            return;
         }
+        qCInfo(cjobClient) << "Received launch command from C-Job for job:" << jobId;
+
+        auto reportFailure = [this, &jobId](const QString &reason) {
+            appendLog(reason);
+            QJsonObject json;
+            json[QStringLiteral("type")] = QStringLiteral("complete_job");
+            json[QStringLiteral("job_id")] = jobId;
+            json[QStringLiteral("status")] = QStringLiteral("failed");
+            sendJsonToCJob(json);
+        };
+
+        if (running()) {
+            // Starting now would overwrite the job being tracked; let C-Job requeue or fail it
+            reportFailure(QStringLiteral("C-Job asked to launch job %1 while another stitch is running; refused.").arg(jobId));
+            return;
+        }
+
+        // A job ID this instance never queued has no stored settings. Rendering it with
+        // whatever the UI currently shows would produce the wrong output, so refuse it
+        const JobInfo storedParams = retrieveStoredJob(jobId);
+        if (storedParams.jobId.isEmpty()) {
+            qCWarning(cjobClient) << "No stored parameters found for job:" << jobId;
+            reportFailure(QStringLiteral("C-Job asked to launch unknown job %1; refused.").arg(jobId));
+            return;
+        }
+
+        qCInfo(cjobClient) << "Launching stored job:" << storedParams.jobName;
+        const QString queueJobId = queueIndexOf(jobId) >= 0 ? jobId : QString();
+        startJob(storedParams, false, queueJobId, jobId);
     } else if (type == QLatin1String("job_complete")) {
         QString jobId = obj[QStringLiteral("job_id")].toString();
         qCInfo(cjobClient) << "Job completed in C-Job:" << jobId;
@@ -1879,6 +1944,8 @@ bool StitchController::jobInfoFromJson(const QJsonObject &json, JobInfo *info, Q
 
 void StitchController::applyJobInfo(const JobInfo &info)
 {
+    const bool wasApplying = m_applyingApplicationSettings;
+    m_applyingApplicationSettings = true;
     setLeftFace(info.leftFace);
     setRightFace(info.rightFace);
     setTopFace(info.topFace);
@@ -1916,6 +1983,11 @@ void StitchController::applyJobInfo(const JobInfo &info)
     setRightRotation(info.rightRotation);
     setTopRotation(info.topRotation);
     setBottomRotation(info.bottomRotation);
+    m_applyingApplicationSettings = wasApplying;
+    // Refresh the sequence status line only; the job's own range and resolutions are kept
+    if (!firstSequencePath().isEmpty()) {
+        indexSequence(false);
+    }
 }
 
 bool StitchController::canEditInternalQueue() const
@@ -2027,17 +2099,13 @@ bool StitchController::loadInternalQueue(const QString &path)
         m_storedJobs.insert(job.jobId, job);
     }
     const bool internalQueueWasRunning = m_internalQueueRunning;
-    const bool runningJobChanged = m_runningJobIndex != -1;
     m_internalQueueRunning = false;
-    m_runningJobIndex = -1;
     m_editingInternalQueueIndex = -1;
 
     if (internalQueueWasRunning) {
         Q_EMIT internalQueueRunningChanged();
     }
-    if (runningJobChanged) {
-        Q_EMIT runningJobIndexChanged();
-    }
+    Q_EMIT runningJobIndexChanged();
     Q_EMIT editingInternalQueueIndexChanged();
     Q_EMIT internalQueueChanged();
     Q_EMIT queueChanged();
@@ -2095,6 +2163,7 @@ void StitchController::reorderInternalQueue(int start, int destination)
     
     // Emit both signals to ensure QML ListView updates properly
     Q_EMIT internalQueueChanged();
+    Q_EMIT runningJobIndexChanged();
 }
 
 void StitchController::removeJobFromInternalQueue(int index)
@@ -2150,8 +2219,8 @@ bool StitchController::saveEditedInternalQueueJob()
     JobInfo updated = currentJobInfo();
     updated.jobId = previous.jobId;
     updated.instanceId = previous.instanceId;
-    updated.status = previous.status;
-    updated.progressCompleted = previous.progressCompleted;
+    updated.status = QStringLiteral("Pending");
+    updated.progressCompleted = 0;
     m_queue[m_editingInternalQueueIndex] = updated;
     m_storedJobs[updated.jobId] = updated;
 
@@ -2192,115 +2261,12 @@ bool StitchController::submitToCJob(const QString &jobId)
 
 void StitchController::launchNextFromQueue()
 {
-    if (m_queue.isEmpty()) {
-        qCWarning(cjobClient) << "No jobs in queue";
+    const int index = nextPendingQueueIndex();
+    if (index < 0) {
+        qCWarning(cjobClient) << "No pending jobs in queue";
         return;
     }
-
-    // Get the first job from queue but keep it in the queue for status tracking
-    JobInfo info = m_queue.first();
-
-    // Temporarily store current settings
-    QString origLeftFace = m_leftFace;
-    QString origRightFace = m_rightFace;
-    QString origTopFace = m_topFace;
-    QString origBottomFace = m_bottomFace;
-    QString origRightLeftFace = m_rightLeftFace;
-    QString origRightRightFace = m_rightRightFace;
-    QString origRightTopFace = m_rightTopFace;
-    QString origRightBottomFace = m_rightBottomFace;
-    QString origOutputDirectory = m_outputDirectory;
-    QString origOutputName = m_outputName;
-    bool origStereo = m_stereo;
-    QString origStereoEye = m_stereoEye;
-    bool origAlpha = m_alpha;
-    bool origFxaa = m_fxaa;
-    bool origCubic = m_cubic;
-    double origFisheyeFov = m_fisheyeFov;
-    double origEyeSeparation = m_eyeSeparation;
-    double origDomeDiameter = m_domeDiameter;
-    int origResolution = m_resolution;
-    int origCubemapResolution = m_cubemapResolution;
-    int origMsaa = m_msaa;
-    QString origFormat = m_format;
-    int origCompression = m_compression;
-    int origQuality = m_quality;
-    int origLoadingThreads = m_loadingThreads;
-    int origEncodingThreads = m_encodingThreads;
-    int origStartIndex = m_startIndex;
-    int origStopIndex = m_stopIndex;
-    int origOutputStartIndex = m_outputStartIndex;
-    int origSteps = m_steps;
-    QString origCustomFrameList = m_customFrameList;
-    int origLoadTextureAttemptsMax = m_loadTextureAttemptsMax;
-    int origLoadTextureAttemptsSleep = m_loadTextureAttemptsSleep;
-    int origLeftRotation = m_leftRotation;
-    int origRightRotation = m_rightRotation;
-    int origTopRotation = m_topRotation;
-    int origBottomRotation = m_bottomRotation;
-
-    // Apply job parameters
-    applyJobInfo(info);
-
-    qCInfo(cjobClient) << "Launching queued job:" << info.jobId;
-
-    // Track which index is running (always 0 for next-from-queue)
-    m_runningJobIndex = 0;
-    Q_EMIT runningJobIndexChanged();
-
-    // Launch the stitch with job parameters
-    launchStitch();
-
-    // Restore original settings after launch
-    QMetaObject::invokeMethod(this, [this, origLeftFace, origRightFace, origTopFace, origBottomFace,
-        origRightLeftFace, origRightRightFace, origRightTopFace, origRightBottomFace,
-        origOutputDirectory, origOutputName, origStereo, origStereoEye, origAlpha, origFxaa, origCubic,
-        origFisheyeFov, origEyeSeparation, origDomeDiameter, origResolution, origCubemapResolution, origMsaa,
-        origFormat, origCompression, origQuality, origLoadingThreads, origEncodingThreads,
-        origStartIndex, origStopIndex, origOutputStartIndex, origSteps, origCustomFrameList,
-        origLoadTextureAttemptsMax, origLoadTextureAttemptsSleep, origLeftRotation, origRightRotation,
-        origTopRotation, origBottomRotation]() {
-        setLeftFace(origLeftFace);
-        setRightFace(origRightFace);
-        setTopFace(origTopFace);
-        setBottomFace(origBottomFace);
-        setRightLeftFace(origRightLeftFace);
-        setRightRightFace(origRightRightFace);
-        setRightTopFace(origRightTopFace);
-        setRightBottomFace(origRightBottomFace);
-        setOutputDirectory(origOutputDirectory);
-        setOutputName(origOutputName);
-        setStereo(origStereo);
-        setStereoEye(origStereoEye);
-        setAlpha(origAlpha);
-        setFxaa(origFxaa);
-        setCubic(origCubic);
-        setFisheyeFov(origFisheyeFov);
-        setEyeSeparation(origEyeSeparation);
-        setDomeDiameter(origDomeDiameter);
-        setResolution(origResolution);
-        setCubemapResolution(origCubemapResolution);
-        setMsaa(origMsaa);
-        setFormat(origFormat);
-        setCompression(origCompression);
-        setQuality(origQuality);
-        setLoadingThreads(origLoadingThreads);
-        setEncodingThreads(origEncodingThreads);
-        setStartIndex(origStartIndex);
-        setStopIndex(origStopIndex);
-        setOutputStartIndex(origOutputStartIndex);
-        setSteps(origSteps);
-        setCustomFrameList(origCustomFrameList);
-        setLoadTextureAttemptsMax(origLoadTextureAttemptsMax);
-        setLoadTextureAttemptsSleep(origLoadTextureAttemptsSleep);
-        setLeftRotation(origLeftRotation);
-        setRightRotation(origRightRotation);
-        setTopRotation(origTopRotation);
-        setBottomRotation(origBottomRotation);
-    }, Qt::QueuedConnection);
-
-    Q_EMIT queueChanged();
-    Q_EMIT internalQueueChanged();  // Also notify internal queue changes for UI updates
+    launchJobAtQueueIndex(index);
 }
 
 void StitchController::setInternalQueueRunning(bool running)
@@ -2310,14 +2276,28 @@ void StitchController::setInternalQueueRunning(bool running)
     }
 
     m_internalQueueRunning = running;
-    
+
+    // Starting the queue retries jobs that failed or were aborted earlier
+    if (running) {
+        bool statusChanged = false;
+        for (JobInfo &job : m_queue) {
+            if (job.status != QStringLiteral("Pending") && job.jobId != m_runningQueueJobId) {
+                job.status = QStringLiteral("Pending");
+                statusChanged = true;
+            }
+        }
+        if (statusChanged) {
+            Q_EMIT internalQueueChanged();
+        }
+    }
+
     qCInfo(cjobClient) << "Internal queue running state changed to:" << running;
     appendLog(QStringLiteral("Internal queue %1").arg(running ? QStringLiteral("started") : QStringLiteral("paused")));
 
     Q_EMIT internalQueueRunningChanged();
 
     // If starting the queue and no job is processing, try to start next
-    if (running && !m_queue.isEmpty() && !this->running()) {
+    if (running && nextPendingQueueIndex() >= 0 && !this->running()) {
         launchNextFromQueue();
     }
 }
@@ -2334,110 +2314,10 @@ void StitchController::launchJobAtQueueIndex(int index)
         return;
     }
 
-    // Get the job at the specified index
-    JobInfo info = m_queue[index];
-
-    // Temporarily store current settings to restore after launch
-    QString origLeftFace = m_leftFace;
-    QString origRightFace = m_rightFace;
-    QString origTopFace = m_topFace;
-    QString origBottomFace = m_bottomFace;
-    QString origRightLeftFace = m_rightLeftFace;
-    QString origRightRightFace = m_rightRightFace;
-    QString origRightTopFace = m_rightTopFace;
-    QString origRightBottomFace = m_rightBottomFace;
-    QString origOutputDirectory = m_outputDirectory;
-    QString origOutputName = m_outputName;
-    bool origStereo = m_stereo;
-    QString origStereoEye = m_stereoEye;
-    bool origAlpha = m_alpha;
-    bool origFxaa = m_fxaa;
-    bool origCubic = m_cubic;
-    double origFisheyeFov = m_fisheyeFov;
-    double origEyeSeparation = m_eyeSeparation;
-    double origDomeDiameter = m_domeDiameter;
-    int origResolution = m_resolution;
-    int origCubemapResolution = m_cubemapResolution;
-    int origMsaa = m_msaa;
-    QString origFormat = m_format;
-    int origCompression = m_compression;
-    int origQuality = m_quality;
-    int origLoadingThreads = m_loadingThreads;
-    int origEncodingThreads = m_encodingThreads;
-    int origStartIndex = m_startIndex;
-    int origStopIndex = m_stopIndex;
-    int origOutputStartIndex = m_outputStartIndex;
-    int origSteps = m_steps;
-    QString origCustomFrameList = m_customFrameList;
-    int origLoadTextureAttemptsMax = m_loadTextureAttemptsMax;
-    int origLoadTextureAttemptsSleep = m_loadTextureAttemptsSleep;
-    int origLeftRotation = m_leftRotation;
-    int origRightRotation = m_rightRotation;
-    int origTopRotation = m_topRotation;
-    int origBottomRotation = m_bottomRotation;
-
-    // Apply job parameters
-    applyJobInfo(info);
-
+    // The job runs with its own stored settings; the settings shown in the UI are not touched
+    const JobInfo info = m_queue.at(index);
     qCInfo(cjobClient) << "Launching queued job at index" << index << ":" << info.jobId;
-
-    // Track which index is running
-    m_runningJobIndex = index;
-    Q_EMIT runningJobIndexChanged();
-
-    // Launch the stitch with job parameters
-    launchStitch();
-
-    // Restore original settings after launch (queued to avoid signal conflicts)
-    QMetaObject::invokeMethod(this, [this, origLeftFace, origRightFace, origTopFace, origBottomFace,
-        origRightLeftFace, origRightRightFace, origRightTopFace, origRightBottomFace,
-        origOutputDirectory, origOutputName, origStereo, origStereoEye, origAlpha, origFxaa, origCubic,
-        origFisheyeFov, origEyeSeparation, origDomeDiameter, origResolution, origCubemapResolution, origMsaa,
-        origFormat, origCompression, origQuality, origLoadingThreads, origEncodingThreads,
-        origStartIndex, origStopIndex, origOutputStartIndex, origSteps, origCustomFrameList,
-        origLoadTextureAttemptsMax, origLoadTextureAttemptsSleep, origLeftRotation, origRightRotation,
-        origTopRotation, origBottomRotation]() {
-        setLeftFace(origLeftFace);
-        setRightFace(origRightFace);
-        setTopFace(origTopFace);
-        setBottomFace(origBottomFace);
-        setRightLeftFace(origRightLeftFace);
-        setRightRightFace(origRightRightFace);
-        setRightTopFace(origRightTopFace);
-        setRightBottomFace(origRightBottomFace);
-        setOutputDirectory(origOutputDirectory);
-        setOutputName(origOutputName);
-        setStereo(origStereo);
-        setStereoEye(origStereoEye);
-        setAlpha(origAlpha);
-        setFxaa(origFxaa);
-        setCubic(origCubic);
-        setFisheyeFov(origFisheyeFov);
-        setEyeSeparation(origEyeSeparation);
-        setDomeDiameter(origDomeDiameter);
-        setResolution(origResolution);
-        setCubemapResolution(origCubemapResolution);
-        setMsaa(origMsaa);
-        setFormat(origFormat);
-        setCompression(origCompression);
-        setQuality(origQuality);
-        setLoadingThreads(origLoadingThreads);
-        setEncodingThreads(origEncodingThreads);
-        setStartIndex(origStartIndex);
-        setStopIndex(origStopIndex);
-        setOutputStartIndex(origOutputStartIndex);
-        setSteps(origSteps);
-        setCustomFrameList(origCustomFrameList);
-        setLoadTextureAttemptsMax(origLoadTextureAttemptsMax);
-        setLoadTextureAttemptsSleep(origLoadTextureAttemptsSleep);
-        setLeftRotation(origLeftRotation);
-        setRightRotation(origRightRotation);
-        setTopRotation(origTopRotation);
-        setBottomRotation(origBottomRotation);
-    }, Qt::QueuedConnection);
-
-    Q_EMIT queueChanged();
-    Q_EMIT internalQueueChanged();
+    startJob(info, false, info.jobId);
 }
 
 QStringList StitchController::internalQueuedJobs() const
@@ -2447,15 +2327,24 @@ QStringList StitchController::internalQueuedJobs() const
         // Use the pre-generated job name if available, otherwise generate from parameters
         QString displayName = info.jobName;
         if (displayName.isEmpty()) {
-            QString stemFilename = m_outputName.trimmed().isEmpty() ? QStringLiteral("stitched") : m_outputName;
+            const QString stemFilename = info.outputName.trimmed().isEmpty() ? QStringLiteral("stitched") : info.outputName;
             displayName = QString(QStringLiteral("%1 - %2 frames @ %3x%4"))
                             .arg(stemFilename)
-                            .arg(info.progressTotal)
-                            .arg(m_cubemapResolution)
-                            .arg(m_cubemapResolution);
+                            .arg(expectedFrameCount(info))
+                            .arg(info.cubemapResolution)
+                            .arg(info.cubemapResolution);
         }
         jobs << displayName;
     }
     return jobs;
 }
 
+QStringList StitchController::internalQueueStatuses() const
+{
+    QStringList statuses;
+    statuses.reserve(m_queue.size());
+    for (const JobInfo &info : m_queue) {
+        statuses << (info.status.isEmpty() ? QStringLiteral("Pending") : info.status);
+    }
+    return statuses;
+}

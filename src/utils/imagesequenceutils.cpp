@@ -10,8 +10,10 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QHash>
 
 #include <algorithm>
+#include <filesystem>
 
 namespace {
 
@@ -128,7 +130,7 @@ ImageSequenceScanResult ImageSequenceUtils::scanImageSequence(const QString &pat
     result.missingFrames = (1 + result.lastIndex - result.firstIndex) != result.count;
 
     // Check dimensions for all frames
-    std::tie(result.dimensions, result.allMatch) = checkSequenceDimensions(frames);
+    std::tie(result.dimensions, result.allMatch, result.unreadableFrames) = checkSequenceDimensions(frames);
 
     return result;
 }
@@ -147,6 +149,8 @@ std::vector<ImageSequenceFrameInfo> ImageSequenceUtils::collectImageSequenceFram
 
     std::vector<ImageSequenceFrameInfo> frames;
     frames.reserve(static_cast<std::size_t>(entries.size()));
+    QHash<int, std::size_t> frameSlots;  // frameIndex -> position in frames
+    frameSlots.reserve(entries.size());
     int indexedFiles = 0;
     for (const QFileInfo &entry : entries) {
         if (entry.suffix().compare(suffix, Qt::CaseInsensitive) != 0) {
@@ -172,12 +176,13 @@ std::vector<ImageSequenceFrameInfo> ImageSequenceUtils::collectImageSequenceFram
         candidate.digitCount = digits.size();
         candidate.path = entry.absoluteFilePath();
 
-        auto existing = std::ranges::find(frames, frameIndex, &ImageSequenceFrameInfo::frameIndex);
-        if (existing == frames.end()) {
+        const auto slot = frameSlots.constFind(frameIndex);
+        if (slot == frameSlots.cend()) {
+            frameSlots.insert(frameIndex, frames.size());
             frames.push_back(std::move(candidate));
         }
-        else if (isPreferredDuplicate(candidate, *existing, selected.absoluteFilePath(), pattern.digitCount)) {
-            *existing = std::move(candidate);
+        else if (isPreferredDuplicate(candidate, frames[slot.value()], selected.absoluteFilePath(), pattern.digitCount)) {
+            frames[slot.value()] = std::move(candidate);
         }
 
         ++indexedFiles;
@@ -223,35 +228,36 @@ int ImageSequenceUtils::expectedFrameCount(int startIndex, int stopIndex, int st
     return ((last - first) / step) + 1;
 }
 
-std::tuple<ImageDimensions, bool> ImageSequenceUtils::checkSequenceDimensions(const std::vector<ImageSequenceFrameInfo>& frames)
+std::tuple<ImageDimensions, bool, int> ImageSequenceUtils::checkSequenceDimensions(const std::vector<ImageSequenceFrameInfo>& frames)
 {
     if (frames.empty()) {
-        return {{0, 0}, true};
+        return {{0, 0}, true, 0};
     }
 
-    // Get dimensions for the first frame
-    CStitch::Wuffs::ImageInfo firstInfo;
+    // Wide paths keep non-ANSI file names intact on Windows; one context reuses the decoders
+    CStitch::Wuffs::DecodeContext context;
     std::string errorMessage;
-    const bool firstOk = CStitch::Wuffs::readImageInfo(QFile::encodeName(frames[0].path).constData(), firstInfo, &errorMessage);
+    auto readInfo = [&context, &errorMessage](const QString &path, CStitch::Wuffs::ImageInfo &info) {
+        return CStitch::Wuffs::readImageInfo(std::filesystem::path(path.toStdWString()), info, context, &errorMessage);
+    };
 
-    if (!firstOk) {
-        return {{0, 0}, false};
+    CStitch::Wuffs::ImageInfo firstInfo;
+    if (!readInfo(frames[0].path, firstInfo)) {
+        return {{0, 0}, false, 1};
     }
 
-    ImageDimensions firstDimensions{firstInfo.width, firstInfo.height};
-
-    // Check all frames against the first one
+    const ImageDimensions firstDimensions{firstInfo.width, firstInfo.height};
+    int unreadable = 0;
     for (size_t i = 1; i < frames.size(); ++i) {
         CStitch::Wuffs::ImageInfo info;
-        if (!CStitch::Wuffs::readImageInfo(QFile::encodeName(frames[i].path).constData(), info, &errorMessage)) {
-            // If we can't read a frame, skip it (treat as matching to avoid early failure)
+        if (!readInfo(frames[i].path, info)) {
+            ++unreadable;
             continue;
         }
-
         if (info.width != firstDimensions.width || info.height != firstDimensions.height) {
-            return {firstDimensions, false};
+            return {firstDimensions, false, unreadable};
         }
     }
 
-    return {firstDimensions, true};
+    return {firstDimensions, true, unreadable};
 }

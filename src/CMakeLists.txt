@@ -6,10 +6,10 @@
 set(TARGET_NAME C-Stitch)
 set(CJOB_TARGET_NAME C-Job)
 set(CSTITCH_VERSION_MAJOR 1)
-set(CSTITCH_VERSION_MINOR 0)
-set(CSTITCH_VERSION_PATCH 2)
+set(CSTITCH_VERSION_MINOR 1)
+set(CSTITCH_VERSION_PATCH 0)
 #set(CSTITCH_VERSION_PR_NAME "Beta")
-#set(CSTITCH_VERSION_PR_VERS 2)
+#set(CSTITCH_VERSION_PR_VERS 1)
 
 # --- C-Stitch (Main Application) ---
 qt_add_executable(${TARGET_NAME})
@@ -28,8 +28,6 @@ set(CSTITCH_SOURCE_FILES
     settings/stitchsettings.kcfgc
     utils/imagesequenceutils.cpp
     utils/imagesequenceutils.h
-    jobqueue/jobqueuemodel.cpp
-    jobqueue/jobqueuemodel.h
     jobqueue/stitchqueuemodel.h
     jobqueue/stitchqueuemodel.cpp
 )
@@ -42,6 +40,14 @@ target_sources(${TARGET_NAME}
     ../data/images/icon.rc
 )
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} PREFIX "Cpp" FILES ${CSTITCH_SOURCE_FILES})
+
+# The queue list model is shared with C-Job (sources in cjob/); build the same file
+set(CSTITCH_SHARED_SOURCE_FILES
+    cjob/src/jobqueue/jobqueuemodel.cpp
+    cjob/src/jobqueue/jobqueuemodel.h
+)
+target_sources(${TARGET_NAME} PRIVATE ${CSTITCH_SHARED_SOURCE_FILES})
+source_group("Cpp/shared" FILES ${CSTITCH_SHARED_SOURCE_FILES})
 
 find_package(QT NAMES Qt6)
 if(${QT_VERSION_MAJOR} GREATER_EQUAL 6 AND ${QT_VERSION_MINOR} GREATER_EQUAL 8)
@@ -98,12 +104,12 @@ set(TARGET_LIBRARIES
     KF6::I18n
     KF6::IconThemes
     KF6::Kirigami
-
-    sgct::sgct
 )
 
 if(WIN32)
     list(APPEND TARGET_LIBRARIES opengl32)
+    # UTF-8 process code page, so non-ANSI paths survive argv and narrow file APIs
+    target_sources(${TARGET_NAME} PRIVATE cstitch.manifest)
 endif()
 
 if(EXISTS "${CSTITCH_WUFFS_RELEASE_DIR}/wuffs-unsupported-snapshot.c")
@@ -169,6 +175,12 @@ target_compile_definitions(${TARGET_NAME} PUBLIC CSTITCH_VERSION_PATCH=${CSTITCH
 
 install(TARGETS ${TARGET_NAME} DESTINATION ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
 install(DIRECTORY ../data/presets DESTINATION ${KDE_INSTALL_DATADIR}/${TARGET_NAME}/data FILES_MATCHING PATTERN "*.conf")
+
+if(CSTITCH_INSTALL_TO_CSLICE)
+    # Runtime dependencies are expected to come from the C-Slice install (same Qt/KDE stack)
+    install(TARGETS ${TARGET_NAME} RUNTIME DESTINATION "${CSTITCH_CSLICE_INSTALL_DIR}/${KDE_INSTALL_BINDIR}")
+    install(DIRECTORY ../data/presets DESTINATION "${CSTITCH_CSLICE_INSTALL_DIR}/${KDE_INSTALL_DATADIR}/${TARGET_NAME}/data" FILES_MATCHING PATTERN "*.conf")
+endif()
 
 if(CSTITCH_INSTALL_DEPENDENCIES)
     get_target_property(_qmake_executable Qt6::qmake IMPORTED_LOCATION)
@@ -275,5 +287,5 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
     endif()
 endif()
 
-# --- Include C-Job via git subtree ---
+# --- C-Job (sources kept in this repo under cjob/) ---
 add_subdirectory(cjob/src)

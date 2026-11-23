@@ -426,8 +426,11 @@ Kirigami.ApplicationWindow {
                                              }
                                             
                                              Label {
-                                                 text: (controller.running && controller.internalQueueSize > 0 && index === controller.runningJobIndex ? "Running" : "Pending")
-                                                 color: (controller.running && controller.internalQueueSize > 0 && index === controller.runningJobIndex ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor)
+                                                 readonly property string jobStatus: controller.running && index === controller.runningJobIndex
+                                                     ? "Running" : (controller.internalQueueStatuses[index] || "Pending")
+                                                 text: jobStatus
+                                                 color: jobStatus === "Running" ? Kirigami.Theme.positiveTextColor
+                                                     : (jobStatus === "Pending" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.negativeTextColor)
                                                  opacity: 0.85
                                              }
 
@@ -1017,7 +1020,7 @@ Kirigami.ApplicationWindow {
 
                                     FormLabel { text: qsTr("Fisheye FOV (deg)") }
                                     SpinBox {
-                                        from: 1; to: 360; value: Math.round(controller.fisheyeFov)
+                                        from: 1; to: 180; value: Math.round(controller.fisheyeFov)
                                         editable: true
                                         onValueModified: controller.fisheyeFov = value
                                         Layout.fillWidth: true
