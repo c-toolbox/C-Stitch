@@ -8,6 +8,7 @@
 #ifndef CSTITCH_STITCHCONTROLLER_H
 #define CSTITCH_STITCHCONTROLLER_H
 
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QMap>
 #include <QObject>
@@ -16,6 +17,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QVariantList>
 #include <QVector>
 
 class StitchController : public QObject {
@@ -83,6 +85,9 @@ class StitchController : public QObject {
     Q_PROPERTY(QStringList internalQueueStatuses READ internalQueueStatuses NOTIFY internalQueueChanged)
     Q_PROPERTY(int runningJobIndex READ runningJobIndex NOTIFY runningJobIndexChanged)
     Q_PROPERTY(int editingInternalQueueIndex READ editingInternalQueueIndex NOTIFY editingInternalQueueIndexChanged)
+
+    // Recent jobs: every stitch run is recorded (newest first) and persisted across sessions
+    Q_PROPERTY(QVariantList recentJobs READ recentJobs NOTIFY recentJobsChanged)
 
 public:
     explicit StitchController(QObject *parent = nullptr);
@@ -219,6 +224,14 @@ public:
     int runningJobIndex() const;
     int editingInternalQueueIndex() const { return m_editingInternalQueueIndex; }
 
+    // Recent jobs
+    QVariantList recentJobs() const;
+    Q_INVOKABLE bool loadRecentJob(int index);   // Apply the job's settings to the UI for editing
+    Q_INVOKABLE bool runRecentJob(int index);    // Run the job again with its recorded settings
+    Q_INVOKABLE bool queueRecentJob(int index);  // Add the job to the internal queue (and C-Job if enabled)
+    Q_INVOKABLE void removeRecentJob(int index);
+    Q_INVOKABLE void clearRecentJobs();
+
 Q_SIGNALS:
     void faceInputsChanged();
     void outputChanged();
@@ -241,6 +254,8 @@ Q_SIGNALS:
     void internalQueueChanged();
     void runningJobIndexChanged();
     void editingInternalQueueIndexChanged();
+
+    void recentJobsChanged();
 
 private:
     enum class StitchEye { Mono, Left, Right };
@@ -312,7 +327,22 @@ private:
         int bottomRotation = 0;
     };
 
+    struct RecentJob {
+        QString id;
+        QDateTime startedAt;
+        QString status;  // Running, Completed, Failed, Failed frames, Aborted, Interrupted
+        JobInfo job;
+    };
+
     JobInfo currentJobInfo() const;
+    void enqueueJob(JobInfo info);
+    void recordRecentJob(const JobInfo &job);
+    void finishRecentJob(const QString &status);
+    void loadRecentJobs();
+    void saveRecentJobs();
+    static QString recentJobsFilePath();
+    static QJsonObject jobSettingsJson(const JobInfo &info);
+    static QString jobDisplayName(const JobInfo &job);
     void applyJobInfo(const JobInfo &info);
     bool canEditInternalQueue() const;
     static QJsonObject jobInfoToJson(const JobInfo &info);
@@ -426,6 +456,9 @@ private:
     // Local storage for job parameters keyed by unique job ID
     // This allows C-Stitch to retrieve full params when C-Job sends a launch command with just the job ID
     QMap<QString, JobInfo> m_storedJobs;
+
+    QVector<RecentJob> m_recentJobs;  // Newest first
+    QString m_runningRecentId;  // Recent entry of the run in progress (empty for verify runs)
 
     Q_INVOKABLE JobInfo retrieveStoredJob(const QString &jobId) const { return m_storedJobs.value(jobId, JobInfo{}); }
 };

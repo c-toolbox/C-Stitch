@@ -27,6 +27,7 @@
 #include <QStandardPaths>
 #include <QThread>
 #include <QUrl>
+#include <QVariantMap>
 
 Q_LOGGING_CATEGORY(cjobClient, "cjob.client")
 
@@ -173,6 +174,9 @@ bool folderNameHasToken(const QString &folderName, const QString &token)
 
 constexpr int ExitCodeFramesSkipped = 2;  // Node finished, but some frames could not be loaded
 constexpr qsizetype MaxLogLines = 5000;
+constexpr qsizetype MaxRecentJobs = 30;
+const QString RecentJobsFormat = QStringLiteral("c-stitch-recent-jobs");
+constexpr int RecentJobsVersion = 1;
 
 } // namespace
 
@@ -183,6 +187,7 @@ StitchController::StitchController(QObject *parent)
 {
     StitchSettings::self()->load();
     applyApplicationSettings();
+    loadRecentJobs();
 
     m_progressTimer.setInterval(1000);
     connect(&m_progressTimer, &QTimer::timeout, this, [this]() {
@@ -1069,6 +1074,7 @@ bool StitchController::startJob(const JobInfo &job, bool verifyOnly, const QStri
 
     m_abortRequested = false;
     m_runFailedFrames.clear();
+    m_runningRecentId.clear();
     m_runningQueueJobId = queueJobId;
     m_currentCJobJobId = cjobJobId;
     if (!queueJobId.isEmpty()) {
@@ -1082,6 +1088,9 @@ bool StitchController::startJob(const JobInfo &job, bool verifyOnly, const QStri
 
     startNodeProcesses(job, buildLaunches(job, verifyOnly));
     if (running()) {
+        if (!verifyOnly) {
+            recordRecentJob(job);
+        }
         return true;
     }
 
@@ -1242,6 +1251,11 @@ void StitchController::finishJob()
         appendLog(QStringLiteral("%1 frame(s) could not be loaded and were skipped: %2")
             .arg(failedFrames.size()).arg(joinFrameList(failedFrames)));
     }
+
+    finishRecentJob(succeeded ? QStringLiteral("Completed")
+        : aborted ? QStringLiteral("Aborted")
+        : !failedFrames.isEmpty() ? QStringLiteral("Failed frames")
+        : QStringLiteral("Failed"));
 
     if (!m_currentCJobJobId.isEmpty()) {
         const QString status = succeeded ? QStringLiteral("completed")
@@ -2115,16 +2129,19 @@ bool StitchController::loadInternalQueue(const QString &path)
 
 void StitchController::queueJob()
 {
+    enqueueJob(currentJobInfo());
+}
+
+void StitchController::enqueueJob(JobInfo info)
+{
     // Generate a unique random job ID (UUID-style) for generic identification
-    QString jobId = QStringLiteral("job-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-')));
+    const QString jobId = QStringLiteral("job-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-')));
+    const QString jobName = jobDisplayName(info);
 
-    // Generate descriptive name from current settings
-    QString jobName = generateJobName();
-
-    // Create full JobInfo with all parameters and store locally keyed by job ID
-    JobInfo info = currentJobInfo();
+    // Store the full JobInfo with all parameters locally keyed by job ID
     info.jobId = jobId;
     info.jobName = jobName;
+    info.progressTotal = expectedFrameCount(info);
     info.instanceId = QCoreApplication::applicationName() + QLatin1Char('-') + QString::number(QRandomGenerator::global()->generate());
     info.status = QStringLiteral("Pending");
     info.progressCompleted = 0;
@@ -2324,19 +2341,23 @@ QStringList StitchController::internalQueuedJobs() const
 {
     QStringList jobs;
     for (const JobInfo &info : m_queue) {
-        // Use the pre-generated job name if available, otherwise generate from parameters
-        QString displayName = info.jobName;
-        if (displayName.isEmpty()) {
-            const QString stemFilename = info.outputName.trimmed().isEmpty() ? QStringLiteral("stitched") : info.outputName;
-            displayName = QString(QStringLiteral("%1 - %2 frames @ %3x%4"))
-                            .arg(stemFilename)
-                            .arg(expectedFrameCount(info))
-                            .arg(info.cubemapResolution)
-                            .arg(info.cubemapResolution);
-        }
-        jobs << displayName;
+        jobs << jobDisplayName(info);
     }
     return jobs;
+}
+
+QString StitchController::jobDisplayName(const JobInfo &job)
+{
+    // Use the pre-generated job name if available, otherwise generate from parameters
+    if (!job.jobName.isEmpty()) {
+        return job.jobName;
+    }
+    const QString stemFilename = job.outputName.trimmed().isEmpty() ? QStringLiteral("stitched") : job.outputName;
+    return QStringLiteral("%1 - %2 frames @ %3x%4")
+        .arg(stemFilename)
+        .arg(expectedFrameCount(job))
+        .arg(job.cubemapResolution)
+        .arg(job.cubemapResolution);
 }
 
 QStringList StitchController::internalQueueStatuses() const
@@ -2347,4 +2368,239 @@ QStringList StitchController::internalQueueStatuses() const
         statuses << (info.status.isEmpty() ? QStringLiteral("Pending") : info.status);
     }
     return statuses;
+}
+
+// ============= Recent Jobs =============
+
+QString StitchController::recentJobsFilePath()
+{
+    QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (dataDir.isEmpty()) {
+        dataDir = QCoreApplication::applicationDirPath();
+    }
+    return QDir(dataDir).filePath(QStringLiteral("recent-jobs.json"));
+}
+
+QJsonObject StitchController::jobSettingsJson(const JobInfo &info)
+{
+    // The settings that define what a run produces; identifiers and display names are left out,
+    // so re-running the same settings is recognized as the same recent job
+    QJsonObject json = jobInfoToJson(info);
+    json.remove(QStringLiteral("jobId"));
+    json.remove(QStringLiteral("instanceId"));
+    json.remove(QStringLiteral("jobName"));
+    return json;
+}
+
+void StitchController::recordRecentJob(const JobInfo &job)
+{
+    RecentJob entry;
+    entry.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    entry.startedAt = QDateTime::currentDateTime();
+    entry.status = QStringLiteral("Running");
+    entry.job = job;
+    entry.job.jobName = jobDisplayName(job);
+    entry.job.jobId.clear();
+    entry.job.instanceId.clear();
+    entry.job.status.clear();
+    entry.job.progressCompleted = 0;
+    entry.job.progressTotal = expectedFrameCount(job);
+
+    // Running identical settings again moves the entry to the top instead of duplicating it
+    const QJsonObject settings = jobSettingsJson(entry.job);
+    m_recentJobs.removeIf([&settings](const RecentJob &recent) {
+        return jobSettingsJson(recent.job) == settings;
+    });
+    m_recentJobs.prepend(entry);
+    if (m_recentJobs.size() > MaxRecentJobs) {
+        m_recentJobs.resize(MaxRecentJobs);
+    }
+    m_runningRecentId = entry.id;
+
+    saveRecentJobs();
+    Q_EMIT recentJobsChanged();
+}
+
+void StitchController::finishRecentJob(const QString &status)
+{
+    if (m_runningRecentId.isEmpty()) {
+        return;
+    }
+    const QString id = std::exchange(m_runningRecentId, QString());
+    for (RecentJob &recent : m_recentJobs) {
+        if (recent.id == id) {
+            recent.status = status;
+            saveRecentJobs();
+            Q_EMIT recentJobsChanged();
+            return;
+        }
+    }
+}
+
+void StitchController::loadRecentJobs()
+{
+    const QString filePath = recentJobsFilePath();
+    QFile file(filePath);
+    if (!file.exists()) {
+        return;
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        appendLog(QStringLiteral("Cannot open recent jobs file '%1': %2").arg(filePath, file.errorString()));
+        return;
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
+    const QJsonObject root = document.object();
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()
+        || root.value(QStringLiteral("format")).toString() != RecentJobsFormat
+        || root.value(QStringLiteral("version")).toInt(-1) != RecentJobsVersion
+        || !root.value(QStringLiteral("jobs")).isArray()) {
+        appendLog(QStringLiteral("Ignoring recent jobs file '%1': unsupported or invalid content.").arg(filePath));
+        return;
+    }
+
+    QVector<RecentJob> loaded;
+    int skipped = 0;
+    const QJsonArray jobs = root.value(QStringLiteral("jobs")).toArray();
+    for (const QJsonValue &value : jobs) {
+        const QJsonObject object = value.toObject();
+        RecentJob entry;
+        entry.id = object.value(QStringLiteral("id")).toString();
+        entry.startedAt = QDateTime::fromString(object.value(QStringLiteral("startedAt")).toString(), Qt::ISODate);
+        entry.status = object.value(QStringLiteral("status")).toString();
+        QString error;
+        if (entry.id.isEmpty() || !entry.startedAt.isValid()
+            || !jobInfoFromJson(object.value(QStringLiteral("job")).toObject(), &entry.job, &error)) {
+            ++skipped;
+            continue;
+        }
+        // A run still marked as running did not finish before C-Stitch was closed
+        if (entry.status.isEmpty() || entry.status == QStringLiteral("Running")) {
+            entry.status = QStringLiteral("Interrupted");
+        }
+        loaded.append(entry);
+        if (loaded.size() >= MaxRecentJobs) {
+            break;
+        }
+    }
+    if (skipped > 0) {
+        appendLog(QStringLiteral("Skipped %1 invalid recent job(s) in '%2'.").arg(skipped).arg(filePath));
+    }
+
+    m_recentJobs = std::move(loaded);
+    Q_EMIT recentJobsChanged();
+}
+
+void StitchController::saveRecentJobs()
+{
+    QJsonArray jobs;
+    for (const RecentJob &recent : std::as_const(m_recentJobs)) {
+        QJsonObject object;
+        object[QStringLiteral("id")] = recent.id;
+        object[QStringLiteral("startedAt")] = recent.startedAt.toString(Qt::ISODate);
+        object[QStringLiteral("status")] = recent.status;
+        object[QStringLiteral("job")] = jobInfoToJson(recent.job);
+        jobs.append(object);
+    }
+
+    QJsonObject root;
+    root[QStringLiteral("format")] = RecentJobsFormat;
+    root[QStringLiteral("version")] = RecentJobsVersion;
+    root[QStringLiteral("jobs")] = jobs;
+
+    const QString filePath = recentJobsFilePath();
+    QDir().mkpath(QFileInfo(filePath).absolutePath());
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly)
+        || file.write(QJsonDocument(root).toJson(QJsonDocument::Indented)) < 0
+        || !file.commit()) {
+        appendLog(QStringLiteral("Cannot save recent jobs to '%1': %2").arg(filePath, file.errorString()));
+    }
+}
+
+QVariantList StitchController::recentJobs() const
+{
+    QVariantList list;
+    list.reserve(m_recentJobs.size());
+    for (const RecentJob &recent : m_recentJobs) {
+        const JobInfo &job = recent.job;
+        const QString frames = job.customFrameList.trimmed().isEmpty()
+            ? QStringLiteral("%1..%2 (step %3)").arg(job.startIndex).arg(job.stopIndex).arg(job.steps)
+            : job.customFrameList;
+        const QString firstInput = job.stereo && job.stereoEye == QStringLiteral("right") ? job.rightLeftFace : job.leftFace;
+        const QString mode = job.stereo ? QStringLiteral("Stereo (%1)").arg(job.stereoEye) : QStringLiteral("Mono");
+
+        QVariantMap item;
+        item[QStringLiteral("name")] = jobDisplayName(job);
+        item[QStringLiteral("startedAt")] = recent.startedAt.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+        item[QStringLiteral("status")] = recent.status;
+        item[QStringLiteral("details")] = QStringLiteral("Input: %1\nOutput: %2\nFrames: %3\n%4, %5x%5 px fisheye, %6")
+            .arg(firstInput, QDir::toNativeSeparators(QDir(job.outputDirectory).filePath(job.outputName)), frames, mode)
+            .arg(job.resolution)
+            .arg(job.format);
+        list.append(item);
+    }
+    return list;
+}
+
+bool StitchController::loadRecentJob(int index)
+{
+    if (index < 0 || index >= m_recentJobs.size()) {
+        return false;
+    }
+    if (m_editingInternalQueueIndex >= 0) {
+        appendLog(QStringLiteral("Save or cancel the queue job being edited before loading a recent job."));
+        return false;
+    }
+    const JobInfo job = m_recentJobs.at(index).job;
+    applyJobInfo(job);
+    appendLog(QStringLiteral("Loaded settings from recent job '%1'.").arg(jobDisplayName(job)));
+    return true;
+}
+
+bool StitchController::runRecentJob(int index)
+{
+    if (index < 0 || index >= m_recentJobs.size()) {
+        return false;
+    }
+    // Copy: starting the job reorders m_recentJobs
+    const JobInfo job = m_recentJobs.at(index).job;
+    appendLog(QStringLiteral("Running recent job '%1' again.").arg(jobDisplayName(job)));
+    return startJob(job, false);
+}
+
+bool StitchController::queueRecentJob(int index)
+{
+    if (index < 0 || index >= m_recentJobs.size()) {
+        return false;
+    }
+    const JobInfo job = m_recentJobs.at(index).job;
+    enqueueJob(job);
+    appendLog(QStringLiteral("Queued recent job '%1'.").arg(jobDisplayName(job)));
+    return true;
+}
+
+void StitchController::removeRecentJob(int index)
+{
+    if (index < 0 || index >= m_recentJobs.size()) {
+        return;
+    }
+    if (m_recentJobs.at(index).id == m_runningRecentId) {
+        m_runningRecentId.clear();
+    }
+    m_recentJobs.remove(index);
+    saveRecentJobs();
+    Q_EMIT recentJobsChanged();
+}
+
+void StitchController::clearRecentJobs()
+{
+    if (m_recentJobs.isEmpty()) {
+        return;
+    }
+    m_recentJobs.clear();
+    m_runningRecentId.clear();
+    saveRecentJobs();
+    Q_EMIT recentJobsChanged();
 }

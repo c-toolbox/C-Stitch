@@ -727,6 +727,137 @@ Kirigami.ApplicationWindow {
                         }
 
                         SectionPane {
+                            id: recentJobsSection
+                            title: qsTr("Recent Jobs")
+                            iconName: "document-open-recent"
+                            trailingText: controller.recentJobs.length > 0 ? qsTr("%1 job(s)").arg(controller.recentJobs.length) : ""
+                            Layout.fillWidth: true
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: Kirigami.Units.smallSpacing
+
+                                Label {
+                                    visible: controller.recentJobs.length === 0
+                                    text: qsTr("Stitch runs are listed here so they can be loaded, run again, or queued.")
+                                    wrapMode: Text.Wrap
+                                    opacity: 0.6
+                                    font.italic: true
+                                    Layout.fillWidth: true
+                                }
+
+                                ScrollView {
+                                    visible: controller.recentJobs.length > 0
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: Math.min(recentJobsListView.contentHeight, 200)
+                                    clip: true
+
+                                    ListView {
+                                        id: recentJobsListView
+                                        width: parent ? parent.width : 300
+                                        model: controller.recentJobs
+                                        spacing: 2
+
+                                        delegate: ItemDelegate {
+                                            id: recentItem
+                                            required property int index
+                                            required property var modelData
+                                            width: ListView.view ? ListView.view.width : 300
+                                            height: 30
+                                            hoverEnabled: true
+                                            ToolTip.visible: hovered
+                                            ToolTip.delay: Kirigami.Units.toolTipDelay
+                                            ToolTip.text: modelData.details
+                                            onDoubleClicked: controller.loadRecentJob(index)
+
+                                            background: Rectangle {
+                                                color: recentItem.hovered ? Qt.alpha(Kirigami.Theme.hoverColor, 0.4) : Kirigami.Theme.backgroundColor
+                                            }
+
+                                            contentItem: RowLayout {
+                                                spacing: Kirigami.Units.smallSpacing
+
+                                                Label {
+                                                    text: recentItem.modelData.startedAt
+                                                    opacity: 0.65
+                                                }
+                                                Label {
+                                                    text: recentItem.modelData.name
+                                                    elide: Text.ElideMiddle
+                                                    Layout.fillWidth: true
+                                                }
+                                                Label {
+                                                    readonly property string jobStatus: recentItem.modelData.status
+                                                    text: jobStatus
+                                                    color: jobStatus === "Completed" || jobStatus === "Running" ? Kirigami.Theme.positiveTextColor
+                                                        : (jobStatus === "Aborted" || jobStatus === "Interrupted" ? Kirigami.Theme.neutralTextColor
+                                                        : Kirigami.Theme.negativeTextColor)
+                                                    opacity: 0.85
+                                                }
+                                                ToolButton {
+                                                    icon.name: "document-import"
+                                                    display: AbstractButton.IconOnly
+                                                    Layout.preferredWidth: 24
+                                                    Layout.preferredHeight: 24
+                                                    enabled: controller.editingInternalQueueIndex < 0
+                                                    ToolTip.visible: hovered
+                                                    ToolTip.text: qsTr("Load settings to edit")
+                                                    onClicked: controller.loadRecentJob(recentItem.index)
+                                                }
+                                                ToolButton {
+                                                    icon.name: "media-playback-start"
+                                                    display: AbstractButton.IconOnly
+                                                    Layout.preferredWidth: 24
+                                                    Layout.preferredHeight: 24
+                                                    enabled: !controller.running
+                                                    ToolTip.visible: hovered
+                                                    ToolTip.text: qsTr("Run again")
+                                                    onClicked: controller.runRecentJob(recentItem.index)
+                                                }
+                                                ToolButton {
+                                                    icon.name: "list-add"
+                                                    display: AbstractButton.IconOnly
+                                                    Layout.preferredWidth: 24
+                                                    Layout.preferredHeight: 24
+                                                    ToolTip.visible: hovered
+                                                    ToolTip.text: controller.cjobEnabled ? qsTr("Queue (submit to C-Job)") : qsTr("Add to queue")
+                                                    onClicked: controller.queueRecentJob(recentItem.index)
+                                                }
+                                                ToolButton {
+                                                    icon.name: "list-remove"
+                                                    display: AbstractButton.IconOnly
+                                                    Layout.preferredWidth: 24
+                                                    Layout.preferredHeight: 24
+                                                    opacity: hovered ? 1.0 : 0.5
+                                                    ToolTip.visible: hovered
+                                                    ToolTip.text: qsTr("Remove from recent jobs")
+                                                    onClicked: controller.removeRecentJob(recentItem.index)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                RowLayout {
+                                    visible: controller.recentJobs.length > 0
+                                    Layout.fillWidth: true
+                                    Label {
+                                        text: qsTr("Hover for details, double-click to load settings.")
+                                        opacity: 0.6
+                                        font.italic: true
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                    Button {
+                                        text: qsTr("Clear")
+                                        icon.name: "edit-clear-history"
+                                        onClicked: controller.clearRecentJobs()
+                                    }
+                                }
+                            }
+                        }
+
+                        SectionPane {
                             id: inputSection
                             title: controller.stereo ? qsTr("Left Eye Input") : qsTr("Input")
                             iconName: "image-x-generic"
