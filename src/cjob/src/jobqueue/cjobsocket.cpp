@@ -32,20 +32,17 @@ CJobSocket::~CJobSocket()
 
 void CJobSocket::onReadyRead()
 {
-    while (m_socket && m_socket->bytesAvailable() > 0) {
-        QByteArray data = m_socket->readAll();
-        m_buffer += QString::fromUtf8(data);
+    m_buffer += m_socket->readAll();
 
-        // Process complete messages
-        int newlinePos;
-        while ((newlinePos = m_buffer.indexOf(QStringLiteral("\n"))) >= 0) {
-            QString message = m_buffer.left(newlinePos);
-            m_buffer = m_buffer.mid(newlinePos + 1);
-
-            if (!message.trimmed().isEmpty()) {
-                processMessage(message);
-            }
+    // Process complete messages
+    qsizetype newline = m_buffer.indexOf('\n');
+    while (newline >= 0) {
+        const QByteArray message = m_buffer.left(newline).trimmed();
+        m_buffer.remove(0, newline + 1);
+        if (!message.isEmpty()) {
+            processMessage(message);
         }
+        newline = m_buffer.indexOf('\n');
     }
 }
 
@@ -55,11 +52,11 @@ void CJobSocket::onDisconnected()
     Q_EMIT socketClosed(this);
 }
 
-void CJobSocket::processMessage(const QString &message)
+void CJobSocket::processMessage(const QByteArray &message)
 {
     qCDebug(cjobSocket) << "Received:" << message;
 
-    QJsonDocument doc = QJsonDocument::fromJson(message.toUtf8());
+    QJsonDocument doc = QJsonDocument::fromJson(message);
     if (!doc.isObject()) {
         qCWarning(cjobSocket) << "Invalid JSON message";
         return;

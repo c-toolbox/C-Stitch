@@ -219,6 +219,10 @@ StitchController::StitchController(QObject *parent)
     connect(&m_progressTimer, &QTimer::timeout, this, [this]() {
         updateProgress();
     });
+
+    // C-Job can be started after C-Stitch, or be restarted
+    m_cjobReconnectTimer.setInterval(2000);
+    connect(&m_cjobReconnectTimer, &QTimer::timeout, this, &StitchController::connectToCJobServer);
 }
 
 QString StitchController::normalizedPath(QString path)
@@ -1211,6 +1215,13 @@ void StitchController::finishNodeProcess(ProcessState *state, int exitCode, QPro
         m_progressCompleted = m_processFailure ? std::min(m_progressCompleted, m_progressTotal) : m_progressTotal;
         Q_EMIT runningChanged();
         finishJob();
+        if (!m_waitingCJobJobId.isEmpty()) {
+            QMetaObject::invokeMethod(this, [this]() {
+                if (!running() && !m_waitingCJobJobId.isEmpty()) {
+                    launchCJobJob(std::exchange(m_waitingCJobJobId, QString()));
+                }
+            }, Qt::QueuedConnection);
+        }
     }
     updateProgress();
 }
@@ -1243,12 +1254,7 @@ void StitchController::finishJob()
         const QString status = succeeded ? QStringLiteral("completed")
             : (aborted ? QStringLiteral("aborted") : QStringLiteral("failed"));
         qCInfo(cjobClient) << "Job" << m_currentCJobJobId << "finished with status" << status;
-
-        QJsonObject json;
-        json[QStringLiteral("type")] = QStringLiteral("complete_job");
-        json[QStringLiteral("job_id")] = m_currentCJobJobId;
-        json[QStringLiteral("status")] = status;
-        sendJsonToCJob(json);
+        sendCompleteJob(m_currentCJobJobId, status);
         m_currentCJobJobId.clear();
     }
 
@@ -1579,29 +1585,34 @@ void StitchController::emitCommandSignals()
 
 void StitchController::connectToCJobServer()
 {
-    if (m_cjobSocket && m_cjobSocket->isOpen()) {
-        return;  // Already connected
+    if (m_cjobSocket && m_cjobSocket->state() != QLocalSocket::UnconnectedState) {
+        return;
     }
     if (m_cjobSocket) {
         m_cjobSocket->abort();
         m_cjobSocket->deleteLater();
-        m_cjobSocket = nullptr;
     }
+    m_cjobBuffer.clear();
 
     m_cjobSocket = new QLocalSocket(this);
     connect(m_cjobSocket, &QLocalSocket::connected, this, [this]() {
-        qCInfo(cjobClient) << "Connected to C-Job server";
+        appendLog(QStringLiteral("Connected to C-Job."));
         sendRegisterInstance();
-        if (!m_cjobEnabled) {
-            return;
+        // All jobs, since C-Job may have been restarted. It ignores the ones it already has
+        for (const JobInfo &job : std::as_const(m_queue)) {
+            if (job.jobId != m_runningQueueJobId) {
+                submitToCJob(job.jobId);
+            }
         }
-        for (const JobInfo &job : m_queue) {
-            submitToCJob(job.jobId);
-        }
+        Q_EMIT cjobConnectedChanged();
     });
     connect(m_cjobSocket, &QLocalSocket::disconnected, this, [this]() {
-        qCInfo(cjobClient) << "Disconnected from C-Job server";
-        m_cjobBuffer.clear();
+        m_currentCJobJobId.clear();
+        m_waitingCJobJobId.clear();
+        if (m_cjobEnabled) {
+            appendLog(QStringLiteral("Lost the connection to C-Job. The queued jobs are submitted again when it is back."));
+        }
+        Q_EMIT cjobConnectedChanged();
     });
     connect(m_cjobSocket, &QLocalSocket::readyRead, this, &StitchController::onCJobReadyRead);
 
@@ -1610,31 +1621,35 @@ void StitchController::connectToCJobServer()
 
 void StitchController::disconnectFromCJobServer()
 {
-    if (m_cjobSocket) {
-        m_cjobSocket->close();
-        delete m_cjobSocket;
-        m_cjobSocket = nullptr;
+    if (QLocalSocket *socket = std::exchange(m_cjobSocket, nullptr)) {
+        socket->close();
+        delete socket;
     }
-    
-    // Clear current job ID when disconnecting
     m_currentCJobJobId.clear();
+    m_waitingCJobJobId.clear();
+    Q_EMIT cjobConnectedChanged();
 }
 
 void StitchController::sendRegisterInstance()
 {
-    if (!m_cjobSocket || !m_cjobSocket->isOpen()) {
-        return;
-    }
-
     QJsonObject json;
     json[QStringLiteral("type")] = QStringLiteral("register_instance");
     json[QStringLiteral("instance_id")] = QString(QCoreApplication::applicationName() + QLatin1Char('-') + QString::number(QRandomGenerator::global()->generate()));
     sendJsonToCJob(json);
 }
 
+void StitchController::sendCompleteJob(const QString &jobId, const QString &status)
+{
+    QJsonObject json;
+    json[QStringLiteral("type")] = QStringLiteral("complete_job");
+    json[QStringLiteral("job_id")] = jobId;
+    json[QStringLiteral("status")] = status;
+    sendJsonToCJob(json);
+}
+
 void StitchController::sendJsonToCJob(const QJsonObject &json)
 {
-    if (!m_cjobSocket || !m_cjobSocket->isOpen()) {
+    if (!isCJobConnected()) {
         return;
     }
 
@@ -1646,27 +1661,24 @@ void StitchController::sendJsonToCJob(const QJsonObject &json)
 
 void StitchController::onCJobReadyRead()
 {
-    while (m_cjobSocket && m_cjobSocket->bytesAvailable() > 0) {
-        QByteArray data = m_cjobSocket->readAll();
-        m_cjobBuffer += QString::fromUtf8(data);
+    m_cjobBuffer += m_cjobSocket->readAll();
 
-        int newlinePos;
-        while ((newlinePos = m_cjobBuffer.indexOf(QLatin1Char('\n'))) >= 0) {
-            QString message = m_cjobBuffer.left(newlinePos);
-            m_cjobBuffer = m_cjobBuffer.mid(newlinePos + 1);
-
-            if (!message.trimmed().isEmpty()) {
-                processCJobMessage(message);
-            }
+    qsizetype newline = m_cjobBuffer.indexOf('\n');
+    while (newline >= 0) {
+        const QByteArray message = m_cjobBuffer.left(newline).trimmed();
+        m_cjobBuffer.remove(0, newline + 1);
+        if (!message.isEmpty()) {
+            processCJobMessage(message);
         }
+        newline = m_cjobBuffer.indexOf('\n');
     }
 }
 
-void StitchController::processCJobMessage(const QString &message)
+void StitchController::processCJobMessage(const QByteArray &message)
 {
     qCDebug(cjobClient) << "Received from C-Job:" << message;
 
-    QJsonDocument doc = QJsonDocument::fromJson(message.toUtf8());
+    QJsonDocument doc = QJsonDocument::fromJson(message);
     if (!doc.isObject()) {
         qCWarning(cjobClient) << "Invalid JSON message";
         return;
@@ -1682,33 +1694,14 @@ void StitchController::processCJobMessage(const QString &message)
         }
         qCInfo(cjobClient) << "Received launch command from C-Job for job:" << jobId;
 
-        auto reportFailure = [this, &jobId](const QString &reason) {
-            appendLog(reason);
-            QJsonObject json;
-            json[QStringLiteral("type")] = QStringLiteral("complete_job");
-            json[QStringLiteral("job_id")] = jobId;
-            json[QStringLiteral("status")] = QStringLiteral("failed");
-            sendJsonToCJob(json);
-        };
-
         if (running()) {
-            // Starting now would overwrite the job being tracked; let C-Job requeue or fail it
-            reportFailure(QStringLiteral("C-Job asked to launch job %1 while another stitch is running; refused.").arg(jobId));
+            // C-Job runs one job at a time, so it waits for this one meanwhile
+            m_waitingCJobJobId = jobId;
+            appendLog(QStringLiteral("Queue job '%1' was started by C-Job and waits for the current run to finish.")
+                .arg(retrieveStoredJob(jobId).jobName));
             return;
         }
-
-        // A job ID this instance never queued has no stored settings. Rendering it with
-        // whatever the UI currently shows would produce the wrong output, so refuse it
-        const JobInfo storedParams = retrieveStoredJob(jobId);
-        if (storedParams.jobId.isEmpty()) {
-            qCWarning(cjobClient) << "No stored parameters found for job:" << jobId;
-            reportFailure(QStringLiteral("C-Job asked to launch unknown job %1; refused.").arg(jobId));
-            return;
-        }
-
-        qCInfo(cjobClient) << "Launching stored job:" << storedParams.jobName;
-        const QString queueJobId = queueIndexOf(jobId) >= 0 ? jobId : QString();
-        startJob(storedParams, false, queueJobId, jobId);
+        launchCJobJob(jobId);
     } else if (type == QLatin1String("job_complete")) {
         QString jobId = obj[QStringLiteral("job_id")].toString();
         qCInfo(cjobClient) << "Job completed in C-Job:" << jobId;
@@ -1716,6 +1709,22 @@ void StitchController::processCJobMessage(const QString &message)
         // Clean up stored job parameters after completion
         m_storedJobs.remove(jobId);
     }
+}
+
+void StitchController::launchCJobJob(const QString &jobId)
+{
+    // A job ID this instance never queued has no stored settings. Rendering it with
+    // whatever the UI currently shows would produce the wrong output, so refuse it
+    const JobInfo storedParams = retrieveStoredJob(jobId);
+    if (storedParams.jobId.isEmpty()) {
+        appendLog(QStringLiteral("C-Job asked to launch unknown job %1; refused.").arg(jobId));
+        sendCompleteJob(jobId, QStringLiteral("failed"));
+        return;
+    }
+
+    qCInfo(cjobClient) << "Launching stored job:" << storedParams.jobName;
+    const QString queueJobId = queueIndexOf(jobId) >= 0 ? jobId : QString();
+    startJob(storedParams, false, queueJobId, jobId);
 }
 
 void StitchController::setCJobEnabled(bool enabled)
@@ -1728,11 +1737,15 @@ void StitchController::setCJobEnabled(bool enabled)
 
     if (m_cjobEnabled) {
         cancelEditingInternalQueueJob();
+        setInternalQueueRunning(false);  // C-Job starts the jobs from now on
         connectToCJobServer();
+        if (!isCJobConnected()) {
+            appendLog(QStringLiteral("C-Job is not running. The queued jobs are submitted when it starts."));
+        }
+        m_cjobReconnectTimer.start();
     } else {
+        m_cjobReconnectTimer.stop();
         disconnectFromCJobServer();
-        // Clear current job ID when disabling C-Job
-        m_currentCJobJobId.clear();
     }
 
     Q_EMIT cjobEnabledChanged();
@@ -1754,7 +1767,7 @@ QStringList StitchController::queuedJobs() const
 
 bool StitchController::isCJobConnected() const
 {
-    return m_cjobSocket && m_cjobSocket->isOpen();
+    return m_cjobSocket && m_cjobSocket->state() == QLocalSocket::ConnectedState;
 }
 
 QString StitchController::generateJobName() const
@@ -2151,8 +2164,9 @@ void StitchController::enqueueJob(JobInfo info)
     Q_EMIT queueChanged();
     Q_EMIT progressChanged();  // For UI updates
 
-    // If C-Job is enabled, submit to server (only job ID + name)
-    if (m_cjobEnabled && m_cjobSocket && m_cjobSocket->isOpen()) {
+    // If C-Job is enabled, submit to server (only job ID + name). Without a connection the job is
+    // submitted when there is one
+    if (isCJobConnected()) {
         submitToCJob(jobId);
     }
 }
@@ -2251,7 +2265,7 @@ void StitchController::cancelEditingInternalQueueJob()
 
 bool StitchController::submitToCJob(const QString &jobId)
 {
-    if (!m_cjobSocket || !m_cjobSocket->isOpen()) {
+    if (!isCJobConnected()) {
         qCWarning(cjobClient) << "Cannot submit to C-Job: not connected";
         return false;
     }

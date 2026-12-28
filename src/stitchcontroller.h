@@ -74,6 +74,7 @@ class StitchController : public QObject {
 
     // C-Job properties
     Q_PROPERTY(bool cjobEnabled READ isCJobEnabled WRITE setCJobEnabled NOTIFY cjobEnabledChanged)
+    Q_PROPERTY(bool cjobConnected READ isCJobConnected NOTIFY cjobConnectedChanged)
     Q_PROPERTY(int queueSize READ queueSize NOTIFY queueChanged)
     Q_PROPERTY(QStringList queuedJobs READ queuedJobs NOTIFY queueChanged)
 
@@ -244,6 +245,7 @@ Q_SIGNALS:
 
     // C-Job signals
     void cjobEnabledChanged();
+    void cjobConnectedChanged();
     void queueChanged();
 
     // Internal queue signals
@@ -381,9 +383,11 @@ private:
     void connectToCJobServer();
     void sendRegisterInstance();
     void disconnectFromCJobServer();
+    void sendCompleteJob(const QString &jobId, const QString &status);
     void sendJsonToCJob(const QJsonObject &json);
     void onCJobReadyRead();
-    void processCJobMessage(const QString& message);
+    void processCJobMessage(const QByteArray &message);
+    void launchCJobJob(const QString &jobId);
 
     QString m_leftFace;
     QString m_rightFace;
@@ -447,8 +451,10 @@ private:
     // C-Job state
     bool m_cjobEnabled = false;
     QLocalSocket *m_cjobSocket = nullptr;
-    QString m_cjobBuffer;
+    QTimer m_cjobReconnectTimer;
+    QByteArray m_cjobBuffer;
     QString m_currentCJobJobId;  // Current job ID being processed from C-Job
+    QString m_waitingCJobJobId;  // Launched by C-Job during another run, starts after it
     QVector<JobInfo> m_queue;  // Internal job queue (display only when C-Job enabled)
 
     // Local storage for job parameters keyed by unique job ID

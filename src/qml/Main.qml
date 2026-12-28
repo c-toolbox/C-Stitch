@@ -529,7 +529,7 @@ Kirigami.ApplicationWindow {
                             
                                     Label {
                                         visible: controller.cjobEnabled
-                                        text: qsTr("(Disabled - C-Job enabled)")
+                                        text: controller.cjobConnected ? qsTr("(Disabled - C-Job enabled)") : qsTr("(Disabled - C-Job enabled, but not running)")
                                         opacity: 0.5
                                         font.italic: true
                                     }
