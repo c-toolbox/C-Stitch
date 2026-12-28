@@ -19,6 +19,8 @@ CJobSocket::CJobSocket(QLocalSocket *socket, CJobServer *server, QObject *parent
     , m_socket(socket)
     , m_server(server)
 {
+    // It belongs to the QLocalServer at first, which would delete it while it is still used here
+    m_socket->setParent(this);
     connect(m_socket, &QLocalSocket::readyRead, this, &CJobSocket::onReadyRead);
     connect(m_socket, &QLocalSocket::disconnected, this, &CJobSocket::onDisconnected);
 }
