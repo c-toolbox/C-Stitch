@@ -234,20 +234,38 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
     if(CSTITCH_INSTALL_GET_RUNTIME_DEPENDENCIES)
         set(MY_DEPENDENCY_PATHS ${_qt_bin_dir} ${_scalable_dir})
         install(CODE "set(MY_DEPENDENCY_PATHS \"${MY_DEPENDENCY_PATHS}\")")
-        install(CODE "set(target \"$<TARGET_FILE:${TARGET_NAME}>\")")
+        install(CODE "set(MY_EXECUTABLES \"$<TARGET_FILE:${TARGET_NAME}>\" \"$<TARGET_FILE:C-Job>\")")
+        install(CODE "set(MY_EXECUTABLE_DIR \"$<TARGET_FILE_DIR:${TARGET_NAME}>\")")
         install(CODE [[
-            message("Looking for direct dependencies for C-Stitch.exe")
+            message("Looking for dependencies of C-Stitch, C-Job and the copied Qt/KDE plugins")
+            file(GLOB_RECURSE MY_PLUGINS "${CMAKE_INSTALL_PREFIX}/bin/plugins/*.dll" "${CMAKE_INSTALL_PREFIX}/bin/qml/*.dll")
+            # Otherwise CMake 4.3 and newer warn about every DLL of Windows
+            if(POLICY CMP0207)
+                cmake_policy(SET CMP0207 NEW)
+            endif()
+            # The name of the Windows folder can be in upper case
             file(GET_RUNTIME_DEPENDENCIES
-                EXECUTABLES ${target}
+                EXECUTABLES ${MY_EXECUTABLES}
+                MODULES ${MY_PLUGINS}
                 PRE_EXCLUDE_REGEXES api-ms msvcp vcruntime kernel32
-                POST_EXCLUDE_REGEXES C:[/\\]Windows[/\\]
+                POST_EXCLUDE_REGEXES "^[A-Za-z]:[/\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\]"
                 CONFLICTING_DEPENDENCIES_PREFIX CONFLICTING_DEPENDENCIES
                 RESOLVED_DEPENDENCIES_VAR RESOLVED_DEPENDENCIES
                 UNRESOLVED_DEPENDENCIES_VAR UNRESOLVED_DEPENDENCIES
                 DIRECTORIES ${MY_DEPENDENCY_PATHS}
             )
-            foreach(DEPENDENCY ${CONFLICTING_DEPENDENCIES})
-                message(WARNING "Conflicting dependency ${DEPENDENCY}")
+            # DLLs that were found in several folders are not in the resolved list. The one next to the
+            # built C-Stitch.exe is the version it was built with
+            foreach(FILENAME ${CONFLICTING_DEPENDENCIES_FILENAMES})
+                if(EXISTS "${MY_EXECUTABLE_DIR}/${FILENAME}")
+                    set(DEPENDENCY "${MY_EXECUTABLE_DIR}/${FILENAME}")
+                else()
+                    list(GET CONFLICTING_DEPENDENCIES_${FILENAME} 0 DEPENDENCY)
+                endif()
+                list(APPEND RESOLVED_DEPENDENCIES "${DEPENDENCY}")
+            endforeach()
+            foreach(DEPENDENCY ${UNRESOLVED_DEPENDENCIES})
+                message(WARNING "Could not find ${DEPENDENCY}")
             endforeach()
             message("Copying detected dependencies")
             foreach(DEPENDENCY ${RESOLVED_DEPENDENCIES})
