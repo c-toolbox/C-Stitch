@@ -223,6 +223,7 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
     if(NOT EXISTS "${MSVC_REDIST_DIR}")
         unset(MSVC_REDIST_DIR CACHE)
     endif()
+    set(CMAKE_INSTALL_OPENMP_LIBRARIES TRUE) # Kirigami.dll and b2-1.dll need vcomp140.dll
     include(InstallRequiredSystemLibraries)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
 
@@ -255,7 +256,7 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
             file(GET_RUNTIME_DEPENDENCIES
                 EXECUTABLES ${MY_EXECUTABLES}
                 MODULES ${MY_PLUGINS}
-                PRE_EXCLUDE_REGEXES api-ms msvcp vcruntime concrt kernel32
+                PRE_EXCLUDE_REGEXES api-ms msvcp vcruntime concrt vcomp kernel32
                 POST_EXCLUDE_REGEXES "^[A-Za-z]:[/\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\]"
                 CONFLICTING_DEPENDENCIES_PREFIX CONFLICTING_DEPENDENCIES
                 RESOLVED_DEPENDENCIES_VAR RESOLVED_DEPENDENCIES
@@ -299,6 +300,7 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
         set(CSTITCH_INSTALL_DLLS_FROM_PATH_LIST ${CIDFPL} CACHE STRING "The paths where to look for DLLs")
         install(CODE "set(_all_dll_copy_paths \"${CSTITCH_INSTALL_DLLS_FROM_PATH_LIST}\")")
         list(TRANSFORM CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS REPLACE "^.*/" "" OUTPUT_VARIABLE _runtime_dlls)
+        list(APPEND _runtime_dlls vcamp140.dll vccorlib140.dll vcruntime140_threads.dll) # Nothing uses these
         install(CODE "set(_runtime_dlls \"${_runtime_dlls}\")")
         install(CODE [[
             message("Copying all DLLs from CSTITCH_INSTALL_DLLS_FROM_PATH_LIST to install folder")
