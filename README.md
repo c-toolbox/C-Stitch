@@ -19,7 +19,7 @@ C-Stitch launches its renderer in node mode with the settings selected in the UI
 
 Important controls include:
 
-- stereo output eye selection, fisheye field of view, dome diameter, eye separation, output resolution, cubemap texture resolution, MSAA, FXAA, and cubic filtering
+- stereo output eye selection, fisheye field of view, dome diameter, eye separation, output resolution, cubemap texture resolution, FXAA, and cubic filtering
 - per-face rotation for left, right, top, and bottom faces
 - input sequence start/stop, output start, step size, and texture loading retry behavior
 - PNG compression, JPEG quality, output format, loading threads, and encoding threads
@@ -28,7 +28,7 @@ Important controls include:
 
 - Qt 6 and KDE Frameworks 6 for the desktop UI
 - SGCT source checkout at `src/sgct` or `-DCSTITCH_SGCT_SOURCE_DIR=...`
-- Wuffs checkout at `D:/Google/wuffs` or `-DCSTITCH_WUFFS_ROOT=...`
+- Wuffs checkout in a `wuffs` folder next to this repository, at the path in the environment variable `WUFFS_ROOT`, or `-DCSTITCH_WUFFS_ROOT=...`
 - vcpkg support is enabled by default
 
 ## Build

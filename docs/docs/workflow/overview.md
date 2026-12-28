@@ -25,7 +25,7 @@ The node decodes input images, uploads cubemap faces to SGCT/OpenGL textures, re
 
 Important controls include:
 
-- **Stereo output** eye selection, fisheye field of view, dome diameter, eye separation, output resolution, cubemap texture resolution, MSAA, FXAA, and cubic filtering
+- **Stereo output** eye selection, fisheye field of view, dome diameter, eye separation, output resolution, cubemap texture resolution, FXAA, and cubic filtering
 - **Per-face rotation** for left, right, top, and bottom faces
 - **Input sequence** start/stop frame range, output start frame, step size, and texture loading retry behavior
 - **Output options** including PNG compression level, JPEG quality, output format, loading threads, and encoding threads
