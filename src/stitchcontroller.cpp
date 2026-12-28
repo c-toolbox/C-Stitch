@@ -597,16 +597,6 @@ void StitchController::setCubemapResolution(int resolution)
     emitCommandSignals();
 }
 
-int StitchController::msaa() const { return m_msaa; }
-void StitchController::setMsaa(int msaa)
-{
-    const int value = std::clamp(msaa, 1, 64);
-    if (m_msaa == value) return;
-    m_msaa = value;
-    Q_EMIT stitchSettingsChanged();
-    emitCommandSignals();
-}
-
 QString StitchController::format() const { return m_format; }
 void StitchController::setFormat(const QString &format)
 {
@@ -852,7 +842,6 @@ QStringList StitchController::buildArguments(const JobInfo &job, StitchEye eye, 
               << QStringLiteral("-fisheyeFov") << QString::number(job.fisheyeFov, 'f', 4)
               << QStringLiteral("-eyeSep") << QString::number(job.eyeSeparation, 'f', 6)
               << QStringLiteral("-diameter") << QString::number(job.domeDiameter, 'f', 6)
-              << QStringLiteral("-msaa") << QString::number(job.msaa)
               << QStringLiteral("-res") << QString::number(job.resolution)
               << QStringLiteral("-cubemap") << QString::number(job.cubemapResolution)
               << QStringLiteral("-format") << job.format
@@ -1538,7 +1527,6 @@ void StitchController::applyApplicationSettings()
     setDomeDiameter(StitchSettings::domeDiameter());
     setResolution(StitchSettings::resolution());
     setCubemapResolution(StitchSettings::cubemapResolution());
-    setMsaa(StitchSettings::msaa());
     setFormat(StitchSettings::format());
     setCompression(StitchSettings::compression());
     setQuality(StitchSettings::quality());
@@ -1807,7 +1795,6 @@ StitchController::JobInfo StitchController::currentJobInfo() const
     info.domeDiameter = m_domeDiameter;
     info.resolution = m_resolution;
     info.cubemapResolution = m_cubemapResolution;
-    info.msaa = m_msaa;
     info.format = m_format;
     info.compression = m_compression;
     info.quality = m_quality;
@@ -1853,7 +1840,6 @@ QJsonObject StitchController::jobInfoToJson(const JobInfo &info)
     json[QStringLiteral("domeDiameter")] = info.domeDiameter;
     json[QStringLiteral("resolution")] = info.resolution;
     json[QStringLiteral("cubemapResolution")] = info.cubemapResolution;
-    json[QStringLiteral("msaa")] = info.msaa;
     json[QStringLiteral("format")] = info.format;
     json[QStringLiteral("compression")] = info.compression;
     json[QStringLiteral("quality")] = info.quality;
@@ -1926,7 +1912,7 @@ bool StitchController::jobInfoFromJson(const QJsonObject &json, JobInfo *info, Q
         || !boolValue("alpha", &parsed.alpha) || !boolValue("fxaa", &parsed.fxaa) || !boolValue("cubic", &parsed.cubic)
         || !doubleValue("fisheyeFov", &parsed.fisheyeFov) || !doubleValue("eyeSeparation", &parsed.eyeSeparation)
         || !doubleValue("domeDiameter", &parsed.domeDiameter) || !intValue("resolution", &parsed.resolution)
-        || !intValue("cubemapResolution", &parsed.cubemapResolution) || !intValue("msaa", &parsed.msaa)
+        || !intValue("cubemapResolution", &parsed.cubemapResolution)
         || !stringValue("format", &parsed.format) || !intValue("compression", &parsed.compression)
         || !intValue("quality", &parsed.quality) || !intValue("loadingThreads", &parsed.loadingThreads)
         || !intValue("encodingThreads", &parsed.encodingThreads) || !intValue("startIndex", &parsed.startIndex)
@@ -1944,7 +1930,7 @@ bool StitchController::jobInfoFromJson(const QJsonObject &json, JobInfo *info, Q
     }
     if (normalizedFormat(parsed.format) != parsed.format || parsed.fisheyeFov < 1.0 || parsed.fisheyeFov > 360.0
         || parsed.eyeSeparation < 0.0 || parsed.eyeSeparation > 2.0 || parsed.domeDiameter <= 0.0
-        || parsed.resolution <= 0 || parsed.cubemapResolution <= 0 || parsed.msaa < 0 || parsed.compression < 0
+        || parsed.resolution <= 0 || parsed.cubemapResolution <= 0 || parsed.compression < 0
         || parsed.quality < 0 || parsed.quality > 100 || parsed.loadingThreads <= 0 || parsed.encodingThreads <= 0
         || parsed.steps <= 0 || parsed.loadTextureAttemptsMax < 0 || parsed.loadTextureAttemptsSleep < 0
         || clampedRotation(parsed.leftRotation) != parsed.leftRotation || clampedRotation(parsed.rightRotation) != parsed.rightRotation
@@ -1980,7 +1966,6 @@ void StitchController::applyJobInfo(const JobInfo &info)
     setDomeDiameter(info.domeDiameter);
     setResolution(info.resolution);
     setCubemapResolution(info.cubemapResolution);
-    setMsaa(info.msaa);
     setFormat(info.format);
     setCompression(info.compression);
     setQuality(info.quality);

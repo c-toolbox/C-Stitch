@@ -85,7 +85,6 @@ struct StitchJob {
     double fisheyeFov = 180.0;
     double eyeSeparation = 0.065;
     double domeDiameter = 14.8;
-    int msaa = 4;
     int resolution = 2048;
     int cubemapResolution = 2048;
     std::string format = "png";
@@ -710,6 +709,12 @@ bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &erro
         const std::size_t destination = static_cast<std::size_t>(y) * rowSize;
         std::copy_n(task.rgbaBottomUp.data() + source, rowSize, topDownRgba.data() + destination);
     }
+    if (!job.alpha) {
+        // Translucent input must not make the output translucent unless alpha is preserved
+        for (std::size_t offset = 3; offset < topDownRgba.size(); offset += 4) {
+            topDownRgba[offset] = 255;
+        }
+    }
 
     const std::string path = temporary.string();
     int result = 0;
@@ -899,6 +904,12 @@ struct GpuGeometry {
     std::array<GLuint, 4> ibos = { 0, 0, 0, 0 };
 };
 
+struct GpuFxaaPass {
+    GLuint texture = 0;
+    GLuint framebuffer = 0;
+    GLuint vao = 0;  // Empty: the shader makes up the vertices, but core OpenGL still needs one bound
+};
+
 struct GpuStitchState {
     const StitchJob *job = nullptr;
     std::array<std::filesystem::path, 4> inputPaths;
@@ -910,6 +921,7 @@ struct GpuStitchState {
         GpuRotation::Deg0
     };
     GpuGeometry geometry;
+    GpuFxaaPass fxaa;
     GLint textureUniform = -1;
     std::vector<std::filesystem::path> finalOutputs;
     std::unique_ptr<CubemapFrameLoader> loader;
@@ -954,6 +966,65 @@ uniform sampler2D tex;
 
 void main() {
     color = texture(tex, texCoords);
+}
+)";
+
+// One triangle that covers the whole target
+constexpr std::string_view FullScreenVertexShader = R"(
+#version 330 core
+
+out vec2 texCoords;
+
+void main() {
+    texCoords = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    gl_Position = vec4(texCoords * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+// FXAA by Timothy Lottes (NVIDIA): finds edges from the brightness of the diagonal neighbours and
+// blurs along them. Uses the same thresholds as SGCT's FXAA
+constexpr std::string_view FxaaFragmentShader = R"(
+#version 330 core
+
+in vec2 texCoords;
+
+out vec4 color;
+
+uniform sampler2D tex;
+
+const float EdgeThreshold = 1.0 / 8.0;      // Contrast of an edge, relative to the brightest neighbour
+const float EdgeThresholdMin = 1.0 / 16.0;  // Contrast of an edge in dark areas
+const float SpanMax = 8.0;                  // Longest blur in pixels
+
+float luma(vec4 value) {
+    return dot(value.rgb, vec3(0.299, 0.587, 0.114));
+}
+
+void main() {
+    vec2 pixel = 1.0 / vec2(textureSize(tex, 0));
+    vec4 center = texelFetch(tex, ivec2(gl_FragCoord.xy), 0);
+    float lumaM = luma(center);
+    float lumaNW = luma(texture(tex, texCoords + vec2(-0.5, -0.5) * pixel));
+    float lumaNE = luma(texture(tex, texCoords + vec2( 0.5, -0.5) * pixel));
+    float lumaSW = luma(texture(tex, texCoords + vec2(-0.5,  0.5) * pixel));
+    float lumaSE = luma(texture(tex, texCoords + vec2( 0.5,  0.5) * pixel));
+
+    float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+    float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+    if (lumaMax - lumaMin < max(EdgeThresholdMin, lumaMax * EdgeThreshold)) {
+        color = center;
+        return;
+    }
+
+    vec2 direction = vec2((lumaSW + lumaSE) - (lumaNW + lumaNE), (lumaNW + lumaSW) - (lumaNE + lumaSE));
+    float reduce = max((lumaNW + lumaNE + lumaSW + lumaSE) / 16.0, 1.0 / 128.0);
+    direction /= min(abs(direction.x), abs(direction.y)) + reduce;
+    direction = clamp(direction, -SpanMax, SpanMax) * pixel;
+
+    vec4 inner = 0.5 * (texture(tex, texCoords - direction / 6.0) + texture(tex, texCoords + direction / 6.0));
+    vec4 outer = 0.5 * inner + 0.25 * (texture(tex, texCoords - direction / 2.0) + texture(tex, texCoords + direction / 2.0));
+    float lumaOuter = luma(outer);
+    color = (lumaOuter < lumaMin || lumaOuter > lumaMax) ? inner : outer;
 }
 )";
 
@@ -1023,6 +1094,37 @@ void gpuDrawFace(const GpuStitchState &state, GpuRotation rotation)
     glBindVertexArray(0);
 }
 
+void initFxaaPass(GpuFxaaPass &pass, int resolution)
+{
+    glCreateTextures(GL_TEXTURE_2D, 1, &pass.texture);
+    glTextureStorage2D(pass.texture, 1, GL_RGBA8, resolution, resolution);
+    glCreateFramebuffers(1, &pass.framebuffer);
+    glNamedFramebufferTexture(pass.framebuffer, GL_COLOR_ATTACHMENT0, pass.texture, 0);
+    if (glCheckNamedFramebufferStatus(pass.framebuffer, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        throw std::runtime_error("Could not create the FXAA render target");
+    }
+    glGenVertexArrays(1, &pass.vao);
+    sgct::ShaderManager::instance().addShaderProgram("cstitch_fxaa", FullScreenVertexShader, FxaaFragmentShader);
+}
+
+// Returns the texture that holds the anti-aliased copy of the frame
+GLuint runFxaaPass(const GpuFxaaPass &pass, GLuint frameTexture, const sgct::ivec2 &resolution)
+{
+    glBindFramebuffer(GL_FRAMEBUFFER, pass.framebuffer);
+    glViewport(0, 0, resolution.x, resolution.y);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glBindTextureUnit(0, frameTexture);
+    sgct::ShaderManager::instance().shaderProgram("cstitch_fxaa").bind();
+    glBindVertexArray(pass.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    sgct::ShaderProgram::unbind();
+    glBindTextureUnit(0, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return pass.texture;
+}
+
 void gpuPreWindow()
 {
     if (!g_gpuState || !g_gpuState->job) {
@@ -1064,8 +1166,6 @@ void gpuInitOpenGL(GLFWwindow *)
 
     GpuGeometry &geometry = g_gpuState->geometry;
     glEnable(GL_DEPTH_TEST);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     glGenVertexArrays(1, &geometry.vao);
     glGenBuffers(1, &geometry.vbo);
@@ -1104,6 +1204,10 @@ void gpuInitOpenGL(GLFWwindow *)
         sgct::ShaderManager::instance().shaderProgram("cstitch_face").id(),
         "tex"
     );
+
+    if (g_gpuState->job->fxaa) {
+        initFxaaPass(g_gpuState->fxaa, g_gpuState->job->resolution);
+    }
 }
 
 void gpuPreSync()
@@ -1172,6 +1276,8 @@ void gpuDraw(const sgct::RenderData &)
         return;
     }
 
+    // The faces are copied as they are: blending would darken translucent input
+    glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureId);
@@ -1210,7 +1316,10 @@ void gpuPostDraw()
                 task.height = resolution.y;
                 task.rgbaBottomUp.resize(static_cast<std::size_t>(resolution.x) * static_cast<std::size_t>(resolution.y) * 4u);
 
-                const GLuint textureId = window.frameBufferTextureEye(sgct::Eye::MonoOrLeft);
+                GLuint textureId = window.frameBufferTextureEye(sgct::Eye::MonoOrLeft);
+                if (state.job->fxaa) {
+                    textureId = runFxaaPass(state.fxaa, textureId, resolution);
+                }
                 glBindTexture(GL_TEXTURE_2D, textureId);
                 glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, task.rgbaBottomUp.data());
                 glBindTexture(GL_TEXTURE_2D, 0);
@@ -1251,6 +1360,12 @@ void gpuCleanup()
         glDeleteBuffers(1, &geometry.vbo);
     }
     glDeleteBuffers(static_cast<GLsizei>(geometry.ibos.size()), geometry.ibos.data());
+
+    // Zero names are ignored, so this is fine without FXAA too
+    GpuFxaaPass &fxaa = g_gpuState->fxaa;
+    glDeleteVertexArrays(1, &fxaa.vao);
+    glDeleteFramebuffers(1, &fxaa.framebuffer);
+    glDeleteTextures(1, &fxaa.texture);
 }
 
 sgct::config::Cluster createGpuCluster(const StitchJob &job)
@@ -1274,8 +1389,10 @@ sgct::config::Cluster createGpuCluster(const StitchJob &job)
     window.resolution = sgct::ivec2{ job.resolution, job.resolution };
     window.isFullScreen = false;
     window.alpha = job.alpha;
-    window.msaa = std::clamp(job.msaa, 1, 64);
-    window.useFxaa = job.fxaa;
+    // SGCT draws nothing into a multisampled window, and its FXAA shader does not link. MSAA would
+    // not change the picture anyway (there is no geometry edge in it), and FXAA is done in runFxaaPass()
+    window.msaa = 1;
+    window.useFxaa = false;
     window.alwaysRender = true;
     window.takeScreenshot = true;
     window.stereo = sgct::config::Window::StereoMode::NoStereo;
@@ -1454,9 +1571,6 @@ StitchJob parseArguments(const std::vector<std::string> &arguments)
         }
         else if (argument == "-diameter" && hasValue(arguments, index)) {
             job.domeDiameter = std::max(0.001, toDouble(arguments[++index], job.domeDiameter));
-        }
-        else if (argument == "-msaa" && hasValue(arguments, index)) {
-            job.msaa = std::clamp(toInt(arguments[++index], job.msaa), 1, 64);
         }
         else if (argument == "-res" && hasValue(arguments, index)) {
             job.resolution = std::clamp(toInt(arguments[++index], job.resolution), 64, 32768);

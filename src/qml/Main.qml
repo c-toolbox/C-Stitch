@@ -1167,14 +1167,6 @@ Kirigami.ApplicationWindow {
                                         Layout.fillWidth: true
                                     }
 
-                                    FormLabel { text: qsTr("MSAA (samples)") }
-                                    ComboBox {
-                                        model: [1, 2, 4, 8, 16, 32, 64]
-                                        currentIndex: Math.max(0, model.indexOf(controller.msaa))
-                                        onActivated: controller.msaa = model[index]
-                                        Layout.fillWidth: true
-                                    }
-
                                     FormLabel { text: qsTr("FXAA") }
                                     CheckBox { checked: controller.fxaa; onToggled: controller.fxaa = checked }
 

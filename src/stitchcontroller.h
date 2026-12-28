@@ -44,7 +44,6 @@ class StitchController : public QObject {
     Q_PROPERTY(double domeDiameter READ domeDiameter WRITE setDomeDiameter NOTIFY stitchSettingsChanged)
     Q_PROPERTY(int resolution READ resolution WRITE setResolution NOTIFY stitchSettingsChanged)
     Q_PROPERTY(int cubemapResolution READ cubemapResolution WRITE setCubemapResolution NOTIFY stitchSettingsChanged)
-    Q_PROPERTY(int msaa READ msaa WRITE setMsaa NOTIFY stitchSettingsChanged)
     Q_PROPERTY(QString format READ format WRITE setFormat NOTIFY encodingChanged)
     Q_PROPERTY(int compression READ compression WRITE setCompression NOTIFY encodingChanged)
     Q_PROPERTY(int quality READ quality WRITE setQuality NOTIFY encodingChanged)
@@ -138,8 +137,6 @@ public:
     void setResolution(int resolution);
     int cubemapResolution() const;
     void setCubemapResolution(int resolution);
-    int msaa() const;
-    void setMsaa(int msaa);
 
     QString format() const;
     void setFormat(const QString &format);
@@ -307,7 +304,6 @@ private:
         double domeDiameter = 14.8;
         int resolution = 2048;
         int cubemapResolution = 2048;
-        int msaa = 4;
         QString format = QStringLiteral("png");
         int compression = 6;
         int quality = 95;
@@ -410,7 +406,6 @@ private:
     double m_domeDiameter = 14.8;
     int m_resolution = 2048;
     int m_cubemapResolution = 2048;
-    int m_msaa = 4;
     QString m_format = QStringLiteral("png");
     int m_compression = 6;
     int m_quality = 95;

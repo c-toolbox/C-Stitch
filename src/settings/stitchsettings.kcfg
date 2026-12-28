@@ -105,10 +105,6 @@
       <label>Default cubemap texture resolution.</label>
       <default>2048</default>
     </entry>
-    <entry name="Msaa" type="Int">
-      <label>Default multisample anti-aliasing level.</label>
-      <default>4</default>
-    </entry>
     <entry name="Format" type="String">
       <label>Default output image format.</label>
       <default>png</default>
