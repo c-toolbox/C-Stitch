@@ -314,6 +314,7 @@ private:
         int outputStartIndex = 0;
         int steps = 1;
         QString customFrameList;
+        QString numberingFrameList;  // The original list, when customFrameList was narrowed to failed frames. Keeps the output numbers
         QString jobName;  // Pre-generated descriptive name for display
         int loadTextureAttemptsMax = 5;
         int loadTextureAttemptsSleep = 1;
@@ -416,6 +417,7 @@ private:
     int m_outputStartIndex = 0;
     int m_steps = 1;
     QString m_customFrameList;
+    QString m_numberingFrameList;  // See JobInfo; dropped when the frames to stitch are changed
     int m_loadTextureAttemptsMax = 5;
     int m_loadTextureAttemptsSleep = 1;
     int m_leftRotation = 0;

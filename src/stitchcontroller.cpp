@@ -25,6 +25,7 @@
 #include <QSet>
 #include <QUuid>
 #include <QStandardPaths>
+#include <QTemporaryFile>
 #include <QThread>
 #include <QUrl>
 #include <QVariantMap>
@@ -104,7 +105,11 @@ int normalizedCubemapThreadCount(int threadCount)
 
 // Upper bound on the frames a custom list may expand to. The list is parsed on the UI thread
 // (it feeds the command-line preview), so a typo like 0..100000000 must not stall it.
-constexpr qsizetype MaxCustomFrames = 1000000;
+constexpr qsizetype MaxCustomFrames = 1000000;  // Must match MaxListedFrames in stitchnode.cpp
+
+// Windows limits the whole command line to 32767 characters. A longer frame list than this is
+// passed to the node in a file.
+constexpr qsizetype MaxListArgumentLength = 8000;
 
 QVector<int> parseCustomFrameList(const QString &text)
 {
@@ -152,12 +157,23 @@ QVector<int> parseCustomFrameList(const QString &text)
     return frames;
 }
 
-QString joinFrameList(const QVector<int> &frames)
+// Sorted, with runs of frames written as "first..last"
+QString joinFrameList(QVector<int> frames)
 {
+    std::ranges::sort(frames);
     QStringList parts;
-    parts.reserve(frames.size());
-    for (int frame : frames) {
-        parts << QString::number(frame);
+    for (qsizetype index = 0; index < frames.size();) {
+        qsizetype end = index + 1;
+        while (end < frames.size() && frames.at(end) == frames.at(end - 1) + 1) {
+            ++end;
+        }
+        if (end - index >= 3) {
+            parts << QStringLiteral("%1..%2").arg(frames.at(index)).arg(frames.at(end - 1));
+            index = end;
+        }
+        else {
+            parts << QString::number(frames.at(index++));
+        }
     }
     return parts.join(QLatin1Char(','));
 }
@@ -652,6 +668,7 @@ void StitchController::setStartIndex(int index)
 {
     if (m_startIndex == index) return;
     m_startIndex = index;
+    m_numberingFrameList.clear();
     Q_EMIT sequenceChanged();
     emitCommandSignals();
 }
@@ -661,6 +678,7 @@ void StitchController::setStopIndex(int index)
 {
     if (m_stopIndex == index) return;
     m_stopIndex = index;
+    m_numberingFrameList.clear();
     Q_EMIT sequenceChanged();
     emitCommandSignals();
 }
@@ -680,6 +698,7 @@ void StitchController::setSteps(int steps)
     const int value = std::max(1, steps);
     if (m_steps == value) return;
     m_steps = value;
+    m_numberingFrameList.clear();
     Q_EMIT sequenceChanged();
     emitCommandSignals();
 }
@@ -690,6 +709,7 @@ void StitchController::setCustomFrameList(const QString &list)
     const QString value = list.trimmed();
     if (m_customFrameList == value) return;
     m_customFrameList = value;
+    m_numberingFrameList.clear();
     Q_EMIT sequenceChanged();
     emitCommandSignals();
 }
@@ -852,6 +872,9 @@ QStringList StitchController::buildArguments(const JobInfo &job, StitchEye eye, 
 
     if (!job.customFrameList.trimmed().isEmpty()) {
         arguments << QStringLiteral("-indices") << job.customFrameList.trimmed();
+        if (!job.numberingFrameList.isEmpty()) {
+            arguments << QStringLiteral("-numberingIndices") << job.numberingFrameList;
+        }
     }
 
     if (verifyOnly) {
@@ -963,6 +986,7 @@ void StitchController::indexSequence(bool adoptDetectedRange)
                 if (adoptDetectedRange) {
                     m_startIndex = result.firstIndex;
                     m_stopIndex = result.lastIndex;
+                    m_numberingFrameList.clear();
                     Q_EMIT sequenceChanged();
                 }
 
@@ -1124,7 +1148,19 @@ void StitchController::startNodeProcesses(const JobInfo &job, QVector<ProcessLau
 
 void StitchController::startNodeProcess(const ProcessLaunch &launch)
 {
-    const QStringList &arguments = launch.arguments;
+    auto *process = new QProcess(this);
+    QStringList arguments = launch.arguments;
+    for (QString &argument : arguments) {
+        if (argument.size() <= MaxListArgumentLength) {
+            continue;
+        }
+        // Deleted together with the process
+        auto *file = new QTemporaryFile(QDir::temp().filePath(QStringLiteral("c-stitch-frames-XXXXXX.txt")), process);
+        if (file->open() && file->write(argument.toLatin1()) == argument.size()) {
+            argument = QLatin1Char('@') + QDir::toNativeSeparators(file->fileName());
+        }
+        file->close();
+    }
 
     QStringList parts;
     parts << quoteArgument(QCoreApplication::applicationFilePath());
@@ -1136,10 +1172,9 @@ void StitchController::startNodeProcess(const ProcessLaunch &launch)
     auto *state = new ProcessState;
     state->launch = launch;
     state->totalFrames = launch.totalFrames;
-    state->process = new QProcess(this);
+    state->process = process;
     m_activeProcesses.push_back(state);
 
-    QProcess *process = state->process;
     process->setProgram(QCoreApplication::applicationFilePath());
     process->setArguments(arguments);
     process->setWorkingDirectory(QCoreApplication::applicationDirPath());
@@ -1278,6 +1313,9 @@ void StitchController::finishJob()
             // Keep the job, narrowed to the frames that failed, so running it again only
             // re-renders those (they keep their original output numbers)
             JobInfo &job = m_queue[index];
+            if (job.numberingFrameList.isEmpty()) {
+                job.numberingFrameList = job.customFrameList;
+            }
             job.customFrameList = joinFrameList(failedFrames);
             job.progressTotal = failedFrames.size();
             job.status = QStringLiteral("Failed frames");
@@ -1537,6 +1575,7 @@ void StitchController::applyApplicationSettings()
     setOutputStartIndex(StitchSettings::outputStartIndex());
     setSteps(StitchSettings::steps());
     setCustomFrameList(StitchSettings::customFrameList());
+    m_numberingFrameList.clear();
     setLoadTextureAttemptsMax(StitchSettings::loadTextureAttemptsMax());
     setLoadTextureAttemptsSleep(StitchSettings::loadTextureAttemptsSleep());
     setLeftRotation(StitchSettings::leftRotation());
@@ -1805,6 +1844,7 @@ StitchController::JobInfo StitchController::currentJobInfo() const
     info.outputStartIndex = m_outputStartIndex;
     info.steps = m_steps;
     info.customFrameList = m_customFrameList;
+    info.numberingFrameList = m_numberingFrameList;
     info.loadTextureAttemptsMax = m_loadTextureAttemptsMax;
     info.loadTextureAttemptsSleep = m_loadTextureAttemptsSleep;
     info.leftRotation = m_leftRotation;
@@ -1850,6 +1890,9 @@ QJsonObject StitchController::jobInfoToJson(const JobInfo &info)
     json[QStringLiteral("outputStartIndex")] = info.outputStartIndex;
     json[QStringLiteral("steps")] = info.steps;
     json[QStringLiteral("customFrameList")] = info.customFrameList;
+    if (!info.numberingFrameList.isEmpty()) {
+        json[QStringLiteral("numberingFrameList")] = info.numberingFrameList;
+    }
     json[QStringLiteral("loadTextureAttemptsMax")] = info.loadTextureAttemptsMax;
     json[QStringLiteral("loadTextureAttemptsSleep")] = info.loadTextureAttemptsSleep;
     json[QStringLiteral("leftRotation")] = info.leftRotation;
@@ -1937,6 +1980,7 @@ bool StitchController::jobInfoFromJson(const QJsonObject &json, JobInfo *info, Q
         || clampedRotation(parsed.topRotation) != parsed.topRotation || clampedRotation(parsed.bottomRotation) != parsed.bottomRotation) {
         return fail(QStringLiteral("job contains an unsupported setting value"));
     }
+    parsed.numberingFrameList = json.value(QStringLiteral("numberingFrameList")).toString();  // Only in jobs with failed frames
 
     *info = parsed;
     return true;
@@ -1976,6 +2020,7 @@ void StitchController::applyJobInfo(const JobInfo &info)
     setOutputStartIndex(info.outputStartIndex);
     setSteps(info.steps);
     setCustomFrameList(info.customFrameList);
+    m_numberingFrameList = info.numberingFrameList;  // After the settings above, which clear it
     setLoadTextureAttemptsMax(info.loadTextureAttemptsMax);
     setLoadTextureAttemptsSleep(info.loadTextureAttemptsSleep);
     setLeftRotation(info.leftRotation);
@@ -1983,6 +2028,7 @@ void StitchController::applyJobInfo(const JobInfo &info)
     setTopRotation(info.topRotation);
     setBottomRotation(info.bottomRotation);
     m_applyingApplicationSettings = wasApplying;
+    emitCommandSignals();
     // Refresh the sequence status line only; the job's own range and resolutions are kept
     if (!firstSequencePath().isEmpty()) {
         indexSequence(false);
@@ -2510,9 +2556,12 @@ QVariantList StitchController::recentJobs() const
     list.reserve(m_recentJobs.size());
     for (const RecentJob &recent : m_recentJobs) {
         const JobInfo &job = recent.job;
-        const QString frames = job.customFrameList.trimmed().isEmpty()
+        QString frames = job.customFrameList.trimmed().isEmpty()
             ? QStringLiteral("%1..%2 (step %3)").arg(job.startIndex).arg(job.stopIndex).arg(job.steps)
             : job.customFrameList;
+        if (frames.size() > 200) {
+            frames = frames.left(200) + QStringLiteral("...");
+        }
         const QString firstInput = job.stereo && job.stereoEye == QStringLiteral("right") ? job.rightLeftFace : job.leftFace;
         const QString mode = job.stereo ? QStringLiteral("Stereo (%1)").arg(job.stereoEye) : QStringLiteral("Mono");
 

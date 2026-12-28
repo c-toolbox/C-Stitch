@@ -36,8 +36,11 @@
 #include <deque>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -46,6 +49,8 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -64,6 +69,7 @@ enum class EyeMode {
 
 constexpr double MaxFourFaceFisheyeFov = 180.0;
 constexpr int ExitCodeFramesSkipped = 2;  // Must match ExitCodeFramesSkipped in stitchcontroller.cpp
+constexpr std::size_t MaxListedFrames = 1000000;  // Must match MaxCustomFrames in stitchcontroller.cpp
 
 struct StitchJob {
     std::vector<std::filesystem::path> textures;
@@ -74,6 +80,7 @@ struct StitchJob {
     int outputStart = 0;
     int steps = 1;
     std::vector<int> frameIndices;
+    std::vector<int> numberingIndices;  // The complete list, when frameIndices is only a part of it
     int loadAttemptsMax = 5;
     int loadAttemptsSleep = 1;
     int rotations[4] = { 0, 0, 0, 0 };
@@ -260,28 +267,37 @@ std::vector<int> buildFrameIndices(const StitchJob &job)
 
 // Frames on the -seq grid keep their sequence-relative output number, so re-rendering a subset
 // overwrites the right files. Frames off the grid get unused numbers after the range instead of
-// their list position, which could collide with a grid frame's output.
+// their list position, which could collide with a grid frame's output. Those numbers depend on the
+// whole list, so a job with only a part of a list needs the complete one in -numberingIndices.
 std::vector<int> buildOutputOffsets(const StitchJob &job, const std::vector<int> &frames)
 {
     const int first = std::min(job.start, job.stop);
     const int last = std::max(job.start, job.stop);
     const int step = std::max(1, job.steps);
-    const int rangeCount = ((last - first) / step) + 1;
+    auto isOnGrid = [first, last, step](int frameIndex) {
+        return frameIndex >= first && frameIndex <= last && (frameIndex - first) % step == 0;
+    };
 
-    std::vector<int> offsets(frames.size(), -1);
-    int nextFree = rangeCount;
-    for (std::size_t index = 0; index < frames.size(); ++index) {
-        const int frameIndex = frames[index];
-        if (frameIndex >= first && frameIndex <= last && (frameIndex - first) % step == 0) {
-            offsets[index] = (frameIndex - first) / step;
+    int nextFree = ((last - first) / step) + 1;
+    std::unordered_map<int, int> offGridOffsets;
+    for (const std::vector<int> *list : { &job.numberingIndices, &frames }) {
+        for (const int frameIndex : *list) {
+            if (!isOnGrid(frameIndex) && offGridOffsets.try_emplace(frameIndex, nextFree).second) {
+                ++nextFree;
+            }
         }
     }
-    for (std::size_t index = 0; index < frames.size(); ++index) {
-        if (offsets[index] < 0) {
-            offsets[index] = nextFree++;
-            std::cerr << std::format("Warning: frame {} is outside -seq {} {} (step {}); writing it as output offset {}\n",
-                frames[index], first, last, step, offsets[index]);
+
+    std::vector<int> offsets;
+    offsets.reserve(frames.size());
+    for (const int frameIndex : frames) {
+        if (isOnGrid(frameIndex)) {
+            offsets.push_back((frameIndex - first) / step);
+            continue;
         }
+        offsets.push_back(offGridOffsets.at(frameIndex));
+        std::cerr << std::format("Warning: frame {} is outside -seq {} {} (step {}); writing it as output offset {}\n",
+            frameIndex, first, last, step, offsets.back());
     }
     return offsets;
 }
@@ -294,9 +310,16 @@ std::vector<int> parseFrameList(std::string text)
     std::ranges::replace(text, ' ', ',');
 
     std::vector<int> frames;
+    std::unordered_set<int> listed;
+    auto add = [&frames, &listed](int frame) {
+        if (listed.insert(frame).second) {
+            frames.push_back(frame);
+        }
+    };
+
     std::stringstream stream(text);
     std::string token;
-    while (std::getline(stream, token, ',')) {
+    while (frames.size() < MaxListedFrames && std::getline(stream, token, ',')) {
         if (token.empty()) {
             continue;
         }
@@ -308,33 +331,52 @@ std::vector<int> parseFrameList(std::string text)
             if (first == std::numeric_limits<int>::min() || last == std::numeric_limits<int>::min()) {
                 continue;
             }
-            const int direction = last >= first ? 1 : -1;
-            for (int frame = first; frame != last + direction; frame += direction) {
-                if (std::ranges::find(frames, frame) == frames.end()) {
-                    frames.push_back(frame);
-                }
+            const std::int64_t direction = last >= first ? 1 : -1;
+            for (std::int64_t frame = first; frame != last + direction && frames.size() < MaxListedFrames; frame += direction) {
+                add(static_cast<int>(frame));
             }
             continue;
         }
 
         const int frame = toInt(token, std::numeric_limits<int>::min());
-        if (frame != std::numeric_limits<int>::min() && std::ranges::find(frames, frame) == frames.end()) {
-            frames.push_back(frame);
+        if (frame != std::numeric_limits<int>::min()) {
+            add(frame);
         }
     }
     return frames;
 }
 
+// A list that is too long for the command line comes in a file, as "@<path>"
+std::string readListArgument(const std::string &argument)
+{
+    if (!argument.starts_with('@')) {
+        return argument;
+    }
+    std::ifstream file(std::filesystem::path(argument.substr(1)));
+    if (!file) {
+        throw std::runtime_error(std::format("Could not read frame list {}", argument.substr(1)));
+    }
+    return { std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>() };
+}
+
 std::string joinFrameIndices(const std::vector<int> &frames)
 {
-    std::ostringstream stream;
-    for (std::size_t index = 0; index < frames.size(); ++index) {
-        if (index > 0) {
-            stream << ',';
+    std::string text;
+    for (std::size_t index = 0; index < frames.size();) {
+        std::size_t end = index + 1;
+        while (end < frames.size() && frames[end] == frames[end - 1] + 1) {
+            ++end;
         }
-        stream << frames[index];
+        if (end - index < 3) {
+            end = index + 1;
+        }
+        text += std::format("{}{}", text.empty() ? "" : ",", frames[index]);
+        if (end - index > 1) {
+            text += std::format("..{}", frames[end - 1]);
+        }
+        index = end;
     }
-    return stream.str();
+    return text;
 }
 
 std::string formatFileSize(std::uintmax_t bytes)
@@ -1435,14 +1477,15 @@ bool runSgctOpenGlStitchJob(const StitchJob &job, bool &framesSkipped)
     for (std::size_t index = 0; index < state.rotations.size(); ++index) {
         state.rotations[index] = gpuRotationFromDegrees(job.rotations[index]);
     }
+    // A custom frame list renders a subset of the -seq range (or of a longer list), so number it like
+    // the whole
+    const int numberingCount = job.frameIndices.empty()
+        ? state.totalFrames
+        : std::max({ state.totalFrames, static_cast<int>(job.numberingIndices.size()),
+              (std::abs(job.stop - job.start) / std::max(1, job.steps)) + 1 });
     const std::vector<int> outputOffsets = buildOutputOffsets(job, state.frameIndices);
-    for (int frameOffset = 0; frameOffset < state.totalFrames; ++frameOffset) {
-        const int outputFrame = job.outputStart + outputOffsets[static_cast<std::size_t>(frameOffset)];
-        // A custom frame list renders a subset of the -seq range, so number it like the full range
-        const int numberingCount = job.frameIndices.empty()
-            ? state.totalFrames
-            : std::max(state.totalFrames, (std::abs(job.stop - job.start) / std::max(1, job.steps)) + 1);
-        state.finalOutputs.push_back(outputFramePath(job.leftOutput, job, outputFrame, numberingCount));
+    for (const int outputOffset : outputOffsets) {
+        state.finalOutputs.push_back(outputFramePath(job.leftOutput, job, job.outputStart + outputOffset, numberingCount));
     }
 
     sgct::Configuration configuration;
@@ -1525,7 +1568,10 @@ StitchJob parseArguments(const std::vector<std::string> &arguments)
             job.stop = toInt(arguments[++index], job.stop);
         }
         else if ((argument == "-indices" || argument == "-frameList" || argument == "--indices") && hasValue(arguments, index)) {
-            job.frameIndices = parseFrameList(arguments[++index]);
+            job.frameIndices = parseFrameList(readListArgument(arguments[++index]));
+        }
+        else if (argument == "-numberingIndices" && hasValue(arguments, index)) {
+            job.numberingIndices = parseFrameList(readListArgument(arguments[++index]));
         }
         else if (argument == "-loadTextureAttemptsMax" && hasValue(arguments, index)) {
             job.loadAttemptsMax = std::max(1, toInt(arguments[++index], job.loadAttemptsMax));
@@ -1766,6 +1812,11 @@ int CStitch::Node::run(int argc, char **argv)
     std::vector<std::string> arguments(argv + 1, argv + argc);
     arguments.erase(std::remove(arguments.begin(), arguments.end(), "--node"), arguments.end());
 
-    const StitchJob job = parseArguments(arguments);
-    return runStitchJob(job);
+    try {
+        return runStitchJob(parseArguments(arguments));
+    }
+    catch (const std::exception &exception) {
+        reportCriticalError(exception.what());
+        return EXIT_FAILURE;
+    }
 }
