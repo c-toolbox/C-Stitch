@@ -141,8 +141,10 @@ if(EXISTS "${CSTITCH_SGCT_SOURCE_DIR}/CMakeLists.txt")
     add_subdirectory(${CSTITCH_SGCT_SOURCE_DIR} sgct)
     # A static SGCT only carries the stb declarations; the executable links the implementations once
     find_package(stbimage CONFIG REQUIRED)
+    find_package(PNG REQUIRED)
     list(APPEND TARGET_LIBRARIES
         sgct::sgct
+        PNG::PNG
         unofficial::stbimage::stbimage-read-impl
         unofficial::stbimage::stbimage-write-impl
     )

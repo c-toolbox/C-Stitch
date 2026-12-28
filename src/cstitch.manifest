@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <!--
   Makes UTF-8 the process code page (Windows 10 1903 and later). Node mode receives its paths
-  through narrow argv and passes them to std::filesystem and stb_image_write as std::string, so
-  without this, characters outside the system code page (e.g. "日本") are replaced with '?'.
+  through narrow argv and passes them to std::filesystem as std::string, so without this,
+  characters outside the system code page (e.g. "日本") are replaced with '?'.
 -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <application xmlns="urn:schemas-microsoft-com:asm.v3">

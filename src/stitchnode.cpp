@@ -23,7 +23,9 @@
 #include <sgct/viewport.h>
 #include <sgct/window.h>
 
+#include <png.h>
 #include <stb_image_write.h>
+#include <zlib.h>
 
 #include <algorithm>
 #include <array>
@@ -32,6 +34,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <csetjmp>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
@@ -800,7 +803,55 @@ void writeToStream(void *context, void *data, int size)
     }
 }
 
-bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &error)
+// Turns the compression setting (0 to 9) into the row filters that libpng may use
+int pngFilters(int compression)
+{
+    if (compression <= 3) {
+        return PNG_FILTER_UP;  // The fastest
+    }
+    return compression <= 6 ? PNG_FILTER_PAETH : PNG_ALL_FILTERS;  // The best filter for each row takes the longest
+}
+
+// The error is what went wrong in libpng. Write errors are left in the stream.
+bool writePng(std::ofstream &file, const SaveTask &task, int compression, std::string &error)
+{
+    const auto onError = [](png_structp png, png_const_charp message) {
+        *static_cast<std::string *>(png_get_error_ptr(png)) = message;
+        png_longjmp(png, 1);
+    };
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, &error, onError, nullptr);
+    png_infop info = png ? png_create_info_struct(png) : nullptr;
+    if (!info) {
+        png_destroy_write_struct(&png, nullptr);
+        error = "Not enough memory";
+        return false;
+    }
+    if (setjmp(png_jmpbuf(png))) {  // onError() ends up here
+        png_destroy_write_struct(&png, &info);
+        return false;
+    }
+
+    png_set_write_fn(png, &file, [](png_structp writer, png_bytep data, std::size_t size) {
+        writeToStream(png_get_io_ptr(writer), data, static_cast<int>(size));
+    }, [](png_structp) {});
+    png_set_IHDR(png, info, static_cast<png_uint_32>(task.width), static_cast<png_uint_32>(task.height), 8,
+        PNG_COLOR_TYPE_RGB_ALPHA, PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    // On filtered images, searching for longer matches than runs takes much more time and saves almost nothing
+    png_set_compression_strategy(png, Z_RLE);
+    png_set_compression_level(png, 1);
+    png_set_compression_buffer_size(png, 1024 * 1024);
+    png_set_filter(png, PNG_FILTER_TYPE_DEFAULT, pngFilters(compression));
+    png_write_info(png, info);
+    const std::size_t rowSize = static_cast<std::size_t>(task.width) * 4u;
+    for (int y = task.height - 1; y >= 0; --y) {
+        png_write_row(png, task.rgbaBottomUp.data() + static_cast<std::size_t>(y) * rowSize);
+    }
+    png_write_end(png, nullptr);
+    png_destroy_write_struct(&png, &info);
+    return true;
+}
+
+bool writeImage(SaveTask &task, const StitchJob &job, std::string &error)
 {
     std::error_code fsError;
     const std::filesystem::path target = std::filesystem::absolute(task.path, fsError);
@@ -819,42 +870,37 @@ bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &erro
     // crash never leaves a truncated image under the final name
     const std::filesystem::path temporary = CStitch::longPath(target.parent_path() / (target.filename() += ".partial"));
 
-    std::vector<std::uint8_t> topDownRgba(task.rgbaBottomUp.size());
-    const std::size_t rowSize = static_cast<std::size_t>(task.width) * 4u;
-    for (int y = 0; y < task.height; ++y) {
-        const std::size_t source = static_cast<std::size_t>(task.height - 1 - y) * rowSize;
-        const std::size_t destination = static_cast<std::size_t>(y) * rowSize;
-        std::copy_n(task.rgbaBottomUp.data() + source, rowSize, topDownRgba.data() + destination);
-    }
+    std::vector<std::uint8_t> &rgba = task.rgbaBottomUp;
     if (!job.alpha) {
         // Translucent input must not make the output translucent unless alpha is preserved
-        for (std::size_t offset = 3; offset < topDownRgba.size(); offset += 4) {
-            topDownRgba[offset] = 255;
+        for (std::size_t offset = 3; offset < rgba.size(); offset += 4) {
+            rgba[offset] = 255;
         }
     }
 
     std::ofstream file(temporary, std::ios::binary);
-    int result = 0;
+    bool written = false;
+    std::string reason;
     if (job.format == "jpeg") {
-        std::vector<std::uint8_t> topDownRgb(static_cast<std::size_t>(task.width) * static_cast<std::size_t>(task.height) * 3u);
-        for (int pixel = 0; pixel < task.width * task.height; ++pixel) {
-            topDownRgb[static_cast<std::size_t>(pixel) * 3u + 0u] = topDownRgba[static_cast<std::size_t>(pixel) * 4u + 0u];
-            topDownRgb[static_cast<std::size_t>(pixel) * 3u + 1u] = topDownRgba[static_cast<std::size_t>(pixel) * 4u + 1u];
-            topDownRgb[static_cast<std::size_t>(pixel) * 3u + 2u] = topDownRgba[static_cast<std::size_t>(pixel) * 4u + 2u];
+        std::vector<std::uint8_t> rgb(rgba.size() / 4u * 3u);
+        for (std::size_t from = 0, to = 0; from < rgba.size(); from += 4, to += 3) {
+            rgb[to + 0] = rgba[from + 0];
+            rgb[to + 1] = rgba[from + 1];
+            rgb[to + 2] = rgba[from + 2];
         }
-        result = stbi_write_jpg_to_func(writeToStream, &file, task.width, task.height, 3, topDownRgb.data(), job.quality);
+        written = stbi_write_jpg_to_func(writeToStream, &file, task.width, task.height, 3, rgb.data(), job.quality) != 0;
     }
     else if (job.format == "tga") {
-        result = stbi_write_tga_to_func(writeToStream, &file, task.width, task.height, 4, topDownRgba.data());
+        written = stbi_write_tga_to_func(writeToStream, &file, task.width, task.height, 4, rgba.data()) != 0;
     }
     else {
-        result = stbi_write_png_to_func(writeToStream, &file, task.width, task.height, 4, topDownRgba.data(), static_cast<int>(rowSize));
+        written = writePng(file, task, job.compression, reason);
     }
     file.close();
 
-    if (result == 0 || !file) {
+    if (!written || !file) {
         std::filesystem::remove(temporary, fsError);
-        error = std::format("Could not write {}", target.string());
+        error = std::format("Could not write {}{}{}", target.string(), reason.empty() ? "" : ": ", reason);
         return false;
     }
 
@@ -869,24 +915,24 @@ bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &erro
     return true;
 }
 
-class StbSaveQueue {
+class SaveQueue {
 public:
-    StbSaveQueue(const StitchJob &job, FrameReporter &reporter)
+    SaveQueue(const StitchJob &job, FrameReporter &reporter)
         : m_job(job)
         , m_reporter(reporter)
         , m_threadCount(std::clamp(job.encodingThreads, 1, 128))
     {}
 
-    ~StbSaveQueue()
+    ~SaveQueue()
     {
         stop();
     }
 
     void start()
     {
-        stbi_write_png_compression_level = std::clamp(m_job.compression, 0, 9);
+        stbi_flip_vertically_on_write(1);  // OpenGL gives the lowest row first
         for (int index = 0; index < m_threadCount; ++index) {
-            m_workers.emplace_back(&StbSaveQueue::workerLoop, this);
+            m_workers.emplace_back(&SaveQueue::workerLoop, this);
         }
     }
 
@@ -949,7 +995,7 @@ private:
             std::string error;
             bool ok = false;
             try {
-                ok = writeStbImage(task, m_job, error);
+                ok = writeImage(task, m_job, error);
             }
             catch (const std::exception &exception) {
                 error = std::format("Could not save the frame: {}", exception.what());
@@ -1023,7 +1069,7 @@ struct GpuStitchState {
     std::vector<std::filesystem::path> finalOutputs;
     std::unique_ptr<FrameReporter> reporter;
     std::unique_ptr<CubemapFrameLoader> loader;
-    std::unique_ptr<StbSaveQueue> saveQueue;
+    std::unique_ptr<SaveQueue> saveQueue;
     std::vector<int> frameIndices;
     int fetchedFrames = 0;  // Frames taken from the loader
     int totalFrames = 0;
@@ -1519,7 +1565,7 @@ bool runSgctOpenGlStitchJob(const StitchJob &job, bool &framesSkipped)
     state.totalFrames = static_cast<int>(state.frameIndices.size());
     state.reporter = std::make_unique<FrameReporter>(state.totalFrames);
     state.loader = std::make_unique<CubemapFrameLoader>(job);
-    state.saveQueue = std::make_unique<StbSaveQueue>(job, *state.reporter);
+    state.saveQueue = std::make_unique<SaveQueue>(job, *state.reporter);
 
     for (std::size_t index = 0; index < state.inputPaths.size(); ++index) {
         state.inputPaths[index] = job.textures[index];
@@ -1813,9 +1859,9 @@ int runStitchJob(StitchJob job)
             job.fisheyeFov, MaxFourFaceFisheyeFov);
         job.fisheyeFov = MaxFourFaceFisheyeFov;
     }
-    // stb_image_write counts the bytes of an image with int
+    // stb_image_write counts the bytes of an image with int. PNG is written by libpng
     const std::int64_t bytesPerPixel = job.format == "jpeg" ? 3 : 4;
-    if ((bytesPerPixel * job.resolution + 1) * job.resolution > std::numeric_limits<int>::max()) {
+    if (job.format != "png" && bytesPerPixel * job.resolution * job.resolution > std::numeric_limits<int>::max()) {
         reportCriticalError(std::format("An output resolution of {0}x{0} is too large for the {1} format", job.resolution, job.format));
         return EXIT_FAILURE;
     }
