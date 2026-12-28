@@ -1896,6 +1896,7 @@ QJsonObject StitchController::jobInfoToJson(const JobInfo &info)
     json[QStringLiteral("domeDiameter")] = info.domeDiameter;
     json[QStringLiteral("resolution")] = info.resolution;
     json[QStringLiteral("cubemapResolution")] = info.cubemapResolution;
+    json[QStringLiteral("msaa")] = 1;  // Not used any more, but version 1.1 can't open a queue without it
     json[QStringLiteral("format")] = info.format;
     json[QStringLiteral("compression")] = info.compression;
     json[QStringLiteral("quality")] = info.quality;
