@@ -7,7 +7,7 @@
 qt_add_executable(C-Job)
 
 # Single source of the C-Job version (window title, application version, About)
-set(CJOB_VERSION 1.1.0)
+set(CJOB_VERSION 1.2.0)
 target_compile_definitions(C-Job PRIVATE CJOB_VERSION="${CJOB_VERSION}")
 
 set(CJOB_SOURCE_FILES
