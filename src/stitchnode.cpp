@@ -1506,8 +1506,14 @@ sgct::config::Cluster createGpuCluster(const StitchJob &job)
     user.eyeSeparation = static_cast<float>(activeEyeSeparation(job));
     user.position = sgct::vec3{ 0.0f, 0.0f, 0.0f };
 
+    sgct::config::Settings::Display display;
+    display.swapInterval = 0;  // Don't wait for the monitor after every frame
+    sgct::config::Settings settings;
+    settings.display = display;
+
     sgct::config::Cluster cluster;
     cluster.success = true;
+    cluster.settings = settings;
     cluster.masterAddress = "localhost";
     cluster.nodes.push_back(std::move(node));
     cluster.users.push_back(std::move(user));
