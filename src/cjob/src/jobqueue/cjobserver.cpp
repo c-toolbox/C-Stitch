@@ -236,6 +236,11 @@ QStringList CJobServer::jobOwners() const
     return owners;
 }
 
+QString CJobServer::currentJobName() const
+{
+    return m_jobs.value(m_currentJobId).jobName;
+}
+
 void CJobServer::removeJobFromQueue(const QString &jobId)
 {
     // Can only remove from queue if it's not the current job

@@ -28,6 +28,7 @@ class CJobServer : public QObject {
     Q_PROPERTY(QString serverName READ serverName CONSTANT)
     Q_PROPERTY(bool isProcessing READ isProcessing NOTIFY processingChanged)
     Q_PROPERTY(QString currentJobId READ currentJobId NOTIFY processingChanged)
+    Q_PROPERTY(QString currentJobName READ currentJobName NOTIFY processingChanged)
     Q_PROPERTY(bool queueRunning READ isQueueRunning WRITE setQueueRunning NOTIFY queueRunningChanged)
 
 public:
@@ -55,6 +56,7 @@ public:
     // Job queue management - single job at a time, sequential processing
     bool isProcessing() const { return m_processing; }
     QString currentJobId() const { return m_currentJobId; }
+    QString currentJobName() const;
     bool isQueueRunning() const { return m_queueRunning; }
     void setQueueRunning(bool running);
 

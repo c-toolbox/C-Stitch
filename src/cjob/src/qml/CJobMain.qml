@@ -176,7 +176,7 @@ Kirigami.ApplicationWindow {
                         spacing: Kirigami.Units.smallSpacing
 
                          Label {
-                             text: qsTr("%1 job(s) in queue").arg(server.jobIds ? server.jobIds.length : 0)
+                             text: qsTr("%1 job(s) in queue").arg(server.jobNames.length)
                              Layout.fillWidth: true
                              opacity: 0.76
                          }
@@ -313,7 +313,7 @@ Kirigami.ApplicationWindow {
                         RowLayout {
                             Label { text: qsTr("Processing:"); opacity: 0.76 }
                             Label {
-                                text: server.isProcessing ? qsTr("Yes - %1").arg(server.currentJobId) : qsTr("No")
+                                text: server.isProcessing ? qsTr("Yes - %1").arg(server.currentJobName) : qsTr("No")
                                 opacity: server.isProcessing ? 1.0 : 0.65
                             }
                         }
@@ -321,7 +321,7 @@ Kirigami.ApplicationWindow {
                         RowLayout {
                             Label { text: qsTr("Queue Length:"); opacity: 0.76 }
                             Label {
-                                text: String(server.jobIds ? server.jobIds.length - (server.isProcessing ? 1 : 0) : 0)
+                                text: String(server.jobNames.length)
                                 opacity: 0.65
                             }
                         }
@@ -396,7 +396,7 @@ Kirigami.ApplicationWindow {
                         Layout.topMargin: -30
                         Item { Layout.fillWidth: true }
                         Button {
-                            onClicked: console.clear()
+                            onClicked: server.clearLog()
                             text: qsTr("Clear Log")
                             icon.color: Kirigami.Theme.textColor
                             icon.name: "edit-clear-history"

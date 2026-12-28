@@ -27,7 +27,7 @@ public:
 
     CJobServer *server();
 
-    QString version() const;
+    Q_INVOKABLE QString version() const;
 
 Q_SIGNALS:
     void serverChanged();
