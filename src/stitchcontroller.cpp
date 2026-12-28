@@ -178,14 +178,22 @@ QString joinFrameList(QVector<int> frames)
     return parts.join(QLatin1Char(','));
 }
 
-// Face folder tokens must stand alone in the folder name ("LL", "cube_LL", "LL-v2"), so short
-// codes like "LT" or "LL" don't match ordinary words such as "results" or "small"
-bool folderNameHasToken(const QString &folderName, const QString &token)
+// The codes for the face in the folder names of a cubemap: left, right, top and bottom for the left
+// eye, then the same for the right eye. Add a row to support another naming.
+const QStringList CubemapFolderCodes[] = {
+    { QStringLiteral("LL"), QStringLiteral("LR"), QStringLiteral("LT"), QStringLiteral("LB"),
+      QStringLiteral("RL"), QStringLiteral("RR"), QStringLiteral("RT"), QStringLiteral("RB") },
+    { QStringLiteral("LEFT_Left"), QStringLiteral("LEFT_Right"), QStringLiteral("LEFT_Top"), QStringLiteral("LEFT_Bottom"),
+      QStringLiteral("RIGHT_Left"), QStringLiteral("RIGHT_Right"), QStringLiteral("RIGHT_Top"), QStringLiteral("RIGHT_Bottom") }
+};
+
+// A code must stand alone in the folder name ("LL", "cube_LL", "LL-v2"), so short codes like "LT" or
+// "LL" don't match ordinary words such as "results" or "small"
+QRegularExpression folderCodeExpression(const QString &code)
 {
-    const QRegularExpression re(
-        QStringLiteral("(^|[^A-Za-z0-9])%1([^A-Za-z0-9]|$)").arg(QRegularExpression::escape(token)),
+    return QRegularExpression(
+        QStringLiteral("(?<![A-Za-z0-9])%1(?![A-Za-z0-9])").arg(QRegularExpression::escape(code)),
         QRegularExpression::CaseInsensitiveOption);
-    return re.match(folderName).hasMatch();
 }
 
 constexpr int ExitCodeFramesSkipped = 2;  // Node finished, but some frames could not be loaded or saved
@@ -281,19 +289,6 @@ bool StitchController::setFaceValue(QString &target, const QString &path)
     return true;
 }
 
-struct CubemapPattern {
-    // Pattern name for debugging
-    const char* name;
-    
-    // Array of face directories in this pattern
-    struct FaceDef {
-        QString directory;
-        QString *target;
-        bool rightEye;
-    };
-    std::array<FaceDef, 8> faces;
-};
-
 QString StitchController::extractFilenameStem(const QString &filePath)
 {
     if (filePath.isEmpty()) {
@@ -337,128 +332,89 @@ QString StitchController::extractFilenameStem(const QString &filePath)
 bool StitchController::completeCubemapFacesFromPath(const QString &path)
 {
     const QFileInfo selected(path);
-    if (!selected.exists() || !selected.isFile()) {
+    QDir cubemapDirectory = selected.absoluteDir();
+    const QString selectedFolder = cubemapDirectory.dirName();
+    if (!selected.isFile() || !cubemapDirectory.cdUp()) {
         return false;
     }
+    const QStringList folders = cubemapDirectory.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    const QString fileName = selected.fileName();
 
-    // Get the directory name containing the face image
-    const QDir faceDirectory(selected.absolutePath());
-    const QString faceDirectoryName = faceDirectory.dirName();
-    
-    // First, scan the parent directory to get all subdirectory names
-    QDir cubemapDirectory(faceDirectory);
-    if (!cubemapDirectory.cdUp()) {
-        return false;
-    }
-    
-    const QStringList subdirectories = cubemapDirectory.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-    
-    // Pattern definitions - ordered by priority (first match wins!)
-    // To add a new pattern:
-    //   1. Add a new entry to this array below the existing patterns
-    //   2. Give it a descriptive name and list all 8 face directories in order:
-    //      left, right, top, bottom (for left eye), then left, right, top, bottom (for right eye)
-    //   3. The pattern will be automatically detected when a matching directory is found
-    const CubemapPattern patterns[] = {
-        // Priority 1: Legacy pattern (LL, LR, LT, LB, RL, RR, RT, RB)
-        {
-            "Nr1",
-            {{
-                { QStringLiteral("LL"), &m_leftFace, false },
-                { QStringLiteral("LR"), &m_rightFace, false },
-                { QStringLiteral("LT"), &m_topFace, false },
-                { QStringLiteral("LB"), &m_bottomFace, false },
-                { QStringLiteral("RL"), &m_rightLeftFace, true },
-                { QStringLiteral("RR"), &m_rightRightFace, true },
-                { QStringLiteral("RT"), &m_rightTopFace, true },
-                { QStringLiteral("RB"), &m_rightBottomFace, true }
-            }}
-        },
-        // Priority 2: F:\Cubemaps\Logo pattern
-        {
-            "Nr2",
-            {{
-                { QStringLiteral("LEFT_Left"), &m_leftFace, false },
-                { QStringLiteral("LEFT_Right"), &m_rightFace, false },
-                { QStringLiteral("LEFT_Top"), &m_topFace, false },
-                { QStringLiteral("LEFT_Bottom"), &m_bottomFace, false },
-                { QStringLiteral("RIGHT_Left"), &m_rightLeftFace, true },
-                { QStringLiteral("RIGHT_Right"), &m_rightRightFace, true },
-                { QStringLiteral("RIGHT_Top"), &m_rightTopFace, true },
-                { QStringLiteral("RIGHT_Bottom"), &m_rightBottomFace, true }
-            }}
+    // The file in the folder with this name, or an empty string if there is none
+    const auto fileInFolder = [&](const QString &name) {
+        const auto folder = std::ranges::find_if(folders, [&name](const QString &other) {
+            return other.compare(name, Qt::CaseInsensitive) == 0;
+        });
+        if (folder == folders.end()) {
+            return QString();
         }
+        const QFileInfo file(cubemapDirectory.filePath(*folder + QLatin1Char('/') + fileName));
+        return file.isFile() ? QDir::toNativeSeparators(file.absoluteFilePath()) : QString();
     };
-    
-    // Try each pattern in order of priority - first match wins!
-    for (const auto& pattern : patterns) {
-        // For partial matching: check if any subdirectory contains the pattern string
-        bool patternMatch = false;
-        
-        for (size_t i = 0; i < pattern.faces.size(); ++i) {
-            const QString& patternDir = pattern.faces[i].directory;
-            // Check if any subdirectory name contains this pattern string
-            for (const QString& subdir : subdirectories) {
-                if (folderNameHasToken(subdir, patternDir)) {
-                    patternMatch = true;
-                    break;
+
+    // The other faces are in the folders with the same name as the selected one except for the code. The
+    // name can contain more than one code, so use the one that gives the most faces.
+    QStringList faces;
+    qsizetype faceCount = 1;  // The selected file itself is always found
+    for (const QStringList &codes : CubemapFolderCodes) {
+        for (const QString &code : codes) {
+            for (const QRegularExpressionMatch &match : folderCodeExpression(code).globalMatch(selectedFolder)) {
+                QStringList found;
+                for (const QString &faceCode : codes) {
+                    QString folder = selectedFolder;
+                    found << fileInFolder(folder.replace(match.capturedStart(), match.capturedLength(), faceCode));
+                }
+                const qsizetype count = found.size() - found.count(QString());
+                if (count > faceCount) {
+                    faces = found;
+                    faceCount = count;
                 }
             }
-            if (patternMatch) {
+        }
+    }
+
+    // The names can also differ in other ways, such as "1_LL" and "2_LR". Then every code must be there
+    // only once, since the folders could otherwise be from different cubemaps.
+    if (faces.isEmpty()) {
+        for (const QStringList &codes : CubemapFolderCodes) {
+            QStringList matches;
+            bool ambiguous = false;
+            for (const QString &code : codes) {
+                const QStringList withCode = folders.filter(folderCodeExpression(code));
+                ambiguous = ambiguous || withCode.size() > 1;
+                matches << withCode.value(0);
+            }
+            if (!ambiguous && matches.contains(selectedFolder, Qt::CaseInsensitive)) {
+                for (const QString &folder : std::as_const(matches)) {
+                    faces << fileInFolder(folder);
+                }
                 break;
             }
         }
-        
-        // If this pattern matches, use it to populate all faces
-        if (patternMatch) {
-            bool changed = false;
-            bool hasRightEyeFaces = true;
-            const QString fileName = selected.fileName();
-            
-            // Populate all face directories based on the matched pattern
-            for (const auto& face : pattern.faces) {
-                const QString& patternDir = face.directory;
-                // Find a subdirectory that contains this pattern string
-                QString foundSubdir;
-                for (const QString& subdir : subdirectories) {
-                    if (folderNameHasToken(subdir, patternDir)) {
-                        foundSubdir = subdir;
-                        break;
-                    }
-                }
-                
-                if (foundSubdir.isEmpty()) {
-                    // This face directory doesn't exist in the pattern
-                    if (face.rightEye) {
-                        hasRightEyeFaces = false;
-                    }
-                    continue;
-                }
-                
-                const QString candidatePath = cubemapDirectory.filePath(foundSubdir + QLatin1Char('/') + fileName);
-                const QFileInfo candidate(candidatePath);
-                if (!candidate.exists() || !candidate.isFile()) {
-                    if (face.rightEye) {
-                        hasRightEyeFaces = false;
-                    }
-                    continue;
-                }
-                changed = setFaceValue(*face.target, QDir::toNativeSeparators(candidate.absoluteFilePath())) || changed;
-            }
+    }
+    if (faces.size() - faces.count(QString()) < 2) {
+        return false;
+    }
 
-            // Stereo follows whether the matched layout has a complete right-eye cubemap
-            if (hasRightEyeFaces != m_stereo) {
-                m_stereo = hasRightEyeFaces;
-                changed = true;
-                Q_EMIT stitchSettingsChanged();
-            }
-
-            return changed;
+    QString *const targets[] = {
+        &m_leftFace, &m_rightFace, &m_topFace, &m_bottomFace,
+        &m_rightLeftFace, &m_rightRightFace, &m_rightTopFace, &m_rightBottomFace
+    };
+    bool changed = false;
+    for (qsizetype index = 0; index < faces.size(); ++index) {
+        if (!faces.at(index).isEmpty()) {
+            changed = setFaceValue(*targets[index], faces.at(index)) || changed;
         }
     }
-    
-    // No pattern matched
-    return false;
+
+    // Stereo follows whether there is a complete right-eye cubemap
+    const bool hasRightEyeFaces = !faces.mid(4).contains(QString());
+    if (hasRightEyeFaces != m_stereo) {
+        m_stereo = hasRightEyeFaces;
+        changed = true;
+        Q_EMIT stitchSettingsChanged();
+    }
+    return changed;
 }
 
 QString StitchController::leftFace() const { return m_leftFace; }
