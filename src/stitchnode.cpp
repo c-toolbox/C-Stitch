@@ -860,6 +860,21 @@ public:
         }
     }
 
+    // Memory for the next frame. That of a saved frame is used again, since new memory costs time.
+    std::vector<std::uint8_t> takeBuffer(std::size_t size)
+    {
+        std::vector<std::uint8_t> buffer;
+        {
+            std::lock_guard lock(m_mutex);
+            if (!m_freeBuffers.empty()) {
+                buffer = std::move(m_freeBuffers.back());
+                m_freeBuffers.pop_back();
+            }
+        }
+        buffer.resize(size);
+        return buffer;
+    }
+
     void enqueue(SaveTask task)
     {
         {
@@ -894,9 +909,10 @@ public:
     int threadCount() const { return m_threadCount; }
 
 private:
+    // Enough to keep the threads busy. More would only use memory: an 8K frame takes 256 MB
     std::size_t maxQueuedTasks() const
     {
-        return static_cast<std::size_t>(m_threadCount) * 2u;
+        return static_cast<std::size_t>(m_threadCount);
     }
 
     void workerLoop()
@@ -930,6 +946,9 @@ private:
             else {
                 m_reporter.failed(task.frameIndex, error);
             }
+
+            std::lock_guard lock(m_mutex);
+            m_freeBuffers.push_back(std::move(task.rgbaBottomUp));
         }
     }
 
@@ -940,6 +959,7 @@ private:
     std::condition_variable m_available;
     std::condition_variable m_spaceAvailable;
     std::deque<SaveTask> m_tasks;
+    std::vector<std::vector<std::uint8_t>> m_freeBuffers;
     std::vector<std::thread> m_workers;
     bool m_stopping = false;
 };
@@ -1391,14 +1411,18 @@ void gpuPostDraw()
                 task.path = outputPathForWindow(framePath, window.id(), windows.size());
                 task.width = resolution.x;
                 task.height = resolution.y;
-                task.rgbaBottomUp.resize(static_cast<std::size_t>(resolution.x) * static_cast<std::size_t>(resolution.y) * 4u);
+                task.rgbaBottomUp = state.saveQueue->takeBuffer(static_cast<std::size_t>(resolution.x) * static_cast<std::size_t>(resolution.y) * 4u);
 
                 GLuint textureId = window.frameBufferTextureEye(sgct::Eye::MonoOrLeft);
                 if (state.job->fxaa) {
                     textureId = runFxaaPass(state.fxaa, textureId, resolution);
                 }
+                clearGpuErrors();
                 glBindTexture(GL_TEXTURE_2D, textureId);
                 glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, task.rgbaBottomUp.data());
+                if (glGetError() != GL_NO_ERROR) {  // The memory can still hold an older frame
+                    throw std::runtime_error("Could not read the frame from the graphics card");
+                }
                 glBindTexture(GL_TEXTURE_2D, 0);
 
                 state.saveQueue->enqueue(std::move(task));
