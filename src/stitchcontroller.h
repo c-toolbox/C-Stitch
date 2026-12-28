@@ -443,6 +443,7 @@ private:
     QVector<ProcessState *> m_activeProcesses;
     QElapsedTimer m_elapsedTimer;
     QTimer m_progressTimer;
+    QTimer m_logUpdateTimer;
     int m_finishedFrames = 0;
     int m_progressCompleted = 0;
     int m_progressTotal = 0;

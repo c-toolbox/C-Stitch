@@ -209,6 +209,11 @@ StitchController::StitchController(QObject *parent)
     , m_outputDirectory(defaultOutputDirectory())
     , m_rightOutputDirectory(defaultRightOutputDirectory())
 {
+    // A node can print thousands of lines at once, and every update shows the whole log again
+    m_logUpdateTimer.setSingleShot(true);
+    m_logUpdateTimer.setInterval(250);
+    connect(&m_logUpdateTimer, &QTimer::timeout, this, &StitchController::logTextChanged);
+
     StitchSettings::self()->load();
     applyApplicationSettings();
     loadRecentJobs();
@@ -1503,6 +1508,7 @@ void StitchController::clearLog()
 {
     m_logLines.clear();
     m_logText.clear();
+    m_logUpdateTimer.stop();
     Q_EMIT logTextChanged();
 }
 
@@ -1573,7 +1579,9 @@ void StitchController::appendLog(const QString &message)
         }
         m_logText += trimmed;
     }
-    Q_EMIT logTextChanged();
+    if (!m_logUpdateTimer.isActive()) {
+        m_logUpdateTimer.start();
+    }
 }
 
 void StitchController::emitCommandSignals()
