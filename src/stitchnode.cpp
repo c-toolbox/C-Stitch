@@ -8,6 +8,7 @@
 #include "stitchnode.h"
 
 #include "stitchwuffs.h"
+#include "utils/longpath.h"
 
 #include <sgct/commandline.h>
 #include <sgct/config.h>
@@ -475,7 +476,7 @@ std::filesystem::path framePathFor(const std::filesystem::path &path, int frameI
     const std::filesystem::path unpaddedPath = pattern.directory / std::format("{}{}{}", pattern.prefix, frameIndex, pattern.suffix);
     std::error_code error;
     if (!pattern.leadingZero && unpaddedPath != framePath
-        && !std::filesystem::exists(framePath, error) && std::filesystem::exists(unpaddedPath, error)) {
+        && !std::filesystem::exists(CStitch::longPath(framePath), error) && std::filesystem::exists(CStitch::longPath(unpaddedPath), error)) {
         return unpaddedPath;
     }
     return framePath;
@@ -548,13 +549,13 @@ bool loadImageWithAttempts(const std::filesystem::path &facePath, int frameIndex
         // Looked up every time, since the file may not have been there before
         const std::filesystem::path path = framePathFor(facePath, frameIndex);
         std::error_code beforeError;
-        const std::uintmax_t beforeSize = std::filesystem::file_size(path, beforeError);
+        const std::uintmax_t beforeSize = std::filesystem::file_size(CStitch::longPath(path), beforeError);
 
         std::string decodeError;
         const bool decoded = loadImage(path, image, context, &decodeError);
 
         std::error_code afterError;
-        const std::uintmax_t afterSize = std::filesystem::file_size(path, afterError);
+        const std::uintmax_t afterSize = std::filesystem::file_size(CStitch::longPath(path), afterError);
         const bool changedDuringRead = !beforeError && !afterError && beforeSize != afterSize;
 
         if (decoded && !changedDuringRead) {
@@ -808,7 +809,7 @@ bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &erro
         return false;
     }
     if (!target.parent_path().empty()) {
-        std::filesystem::create_directories(target.parent_path(), fsError);
+        std::filesystem::create_directories(CStitch::longPath(target.parent_path()), fsError);
         if (fsError) {
             error = std::format("Could not create output folder {}: {}", target.parent_path().string(), fsError.message());
             return false;
@@ -816,8 +817,7 @@ bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &erro
     }
     // Write to a temporary file next to the target and rename it into place, so an abort or
     // crash never leaves a truncated image under the final name
-    std::filesystem::path temporary = target;
-    temporary += ".partial";
+    const std::filesystem::path temporary = CStitch::longPath(target.parent_path() / (target.filename() += ".partial"));
 
     std::vector<std::uint8_t> topDownRgba(task.rgbaBottomUp.size());
     const std::size_t rowSize = static_cast<std::size_t>(task.width) * 4u;
@@ -859,7 +859,7 @@ bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &erro
     }
 
     // rename() replaces an existing target atomically on the same volume
-    std::filesystem::rename(temporary, target, fsError);
+    std::filesystem::rename(temporary, CStitch::longPath(target), fsError);
     if (fsError) {
         const std::string message = fsError.message();
         std::filesystem::remove(temporary, fsError);
@@ -1715,12 +1715,12 @@ bool validateTextures(const StitchJob &job, int frameIndex, std::array<FileSizeO
     for (std::size_t index = 0; index < expectedTextureCount; ++index) {
         const std::filesystem::path texture = framePathFor(job.textures[index], frameIndex);
         std::error_code fileSizeError;
-        const std::uintmax_t fileSize = std::filesystem::file_size(texture, fileSizeError);
+        const std::uintmax_t fileSize = std::filesystem::file_size(CStitch::longPath(texture), fileSizeError);
         if (!fileSizeError && index < fileSizes.size()) {
             fileSizes[index] = { fileSize, true };
         }
 
-        if (!std::filesystem::exists(texture)) {
+        if (!std::filesystem::exists(CStitch::longPath(texture))) {
             reportCriticalError(std::format("Failed to verify {} input: Missing texture", faceName(index)), texture);
             ok = false;
             continue;

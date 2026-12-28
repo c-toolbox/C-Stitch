@@ -28,6 +28,7 @@ set(CSTITCH_SOURCE_FILES
     settings/stitchsettings.kcfgc
     utils/imagesequenceutils.cpp
     utils/imagesequenceutils.h
+    utils/longpath.h
     jobqueue/stitchqueuemodel.h
     jobqueue/stitchqueuemodel.cpp
 )

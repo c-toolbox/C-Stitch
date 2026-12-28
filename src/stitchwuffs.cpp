@@ -6,6 +6,7 @@
  */
 
 #include "stitchwuffs.h"
+#include "utils/longpath.h"
 
 #include <limits>
 #include <string>
@@ -50,7 +51,7 @@ struct DecoderSlot {
 bool readFile(const std::filesystem::path &path, std::vector<unsigned char> &bytes, std::string *errorMessage,
     std::streamsize maxBytes = -1, bool *wholeFile = nullptr)
 {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    std::ifstream file(CStitch::longPath(path), std::ios::binary | std::ios::ate);
     if (!file) {
         if (errorMessage) *errorMessage = "Could not open image file '" + path.string() + "'";
         return false;
