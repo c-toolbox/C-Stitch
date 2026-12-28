@@ -218,6 +218,12 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
         set(_scalable_dir "${CSTITCH_SGCT_SOURCE_DIR}/ext/scalable")
     endif()
 
+    # The Visual C++ runtime of the compiler. The one in the Qt/KDE folder can be older, so it isn't copied
+    if(NOT EXISTS "${MSVC_REDIST_DIR}")
+        unset(MSVC_REDIST_DIR CACHE) # The folder has another name after an update of Visual Studio
+    endif()
+    include(InstallRequiredSystemLibraries)
+
     # CMAKE_HOST_SYSTEM_VERSION is "<major>.<minor>.<build>"; Windows 11 starts at build 22000
     string(REGEX REPLACE "^[0-9]+\\.[0-9]+\\.([0-9]+).*$" "\\1" OS_BUILD_NUM "${CMAKE_HOST_SYSTEM_VERSION}")
     if(OS_BUILD_NUM VERSION_GREATER_EQUAL 22000)
@@ -232,12 +238,6 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
 
     option(CSTITCH_INSTALL_GET_RUNTIME_DEPENDENCIES "When running INSTALL, look for dependencies with GET_RUNTIME_DEPENDENCIES and copy them" ${INSTALL_GRP})
     if(CSTITCH_INSTALL_GET_RUNTIME_DEPENDENCIES)
-        # The Visual C++ runtime of the compiler. The one in the Qt/KDE folder can be older, so it is excluded below
-        if(NOT EXISTS "${MSVC_REDIST_DIR}")
-            unset(MSVC_REDIST_DIR CACHE) # The folder has another name after an update of Visual Studio
-        endif()
-        include(InstallRequiredSystemLibraries)
-
         set(MY_DEPENDENCY_PATHS ${_qt_bin_dir} ${_scalable_dir})
         install(CODE "set(MY_DEPENDENCY_PATHS \"${MY_DEPENDENCY_PATHS}\")")
         install(CODE "set(MY_EXECUTABLES \"$<TARGET_FILE:${TARGET_NAME}>\" \"$<TARGET_FILE:C-Job>\")")
@@ -253,7 +253,7 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
             file(GET_RUNTIME_DEPENDENCIES
                 EXECUTABLES ${MY_EXECUTABLES}
                 MODULES ${MY_PLUGINS}
-                PRE_EXCLUDE_REGEXES api-ms msvcp vcruntime kernel32
+                PRE_EXCLUDE_REGEXES api-ms msvcp vcruntime concrt kernel32
                 POST_EXCLUDE_REGEXES "^[A-Za-z]:[/\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\]"
                 CONFLICTING_DEPENDENCIES_PREFIX CONFLICTING_DEPENDENCIES
                 RESOLVED_DEPENDENCIES_VAR RESOLVED_DEPENDENCIES
@@ -296,6 +296,8 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
 
         set(CSTITCH_INSTALL_DLLS_FROM_PATH_LIST ${CIDFPL} CACHE STRING "The paths where to look for DLLs")
         install(CODE "set(_all_dll_copy_paths \"${CSTITCH_INSTALL_DLLS_FROM_PATH_LIST}\")")
+        list(TRANSFORM CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS REPLACE "^.*/" "" OUTPUT_VARIABLE _runtime_dlls)
+        install(CODE "set(_runtime_dlls \"${_runtime_dlls}\")")
         install(CODE [[
             message("Copying all DLLs from CSTITCH_INSTALL_DLLS_FROM_PATH_LIST to install folder")
             foreach(DLL_DIR ${_all_dll_copy_paths})
@@ -303,6 +305,12 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
                 if(EXISTS "${DLL_DIR}")
                     file(GLOB DLL_FILES "${DLL_DIR}/*.dll")
                     foreach(DLL_FILE ${DLL_FILES})
+                        get_filename_component(DLL_NAME "${DLL_FILE}" NAME)
+                        string(TOLOWER "${DLL_NAME}" DLL_NAME)
+                        list(FIND _runtime_dlls "${DLL_NAME}" RUNTIME_INDEX)
+                        if(NOT RUNTIME_INDEX EQUAL -1)
+                            continue()
+                        endif()
                         message("Copying ${DLL_FILE}")
                         file(INSTALL
                             DESTINATION "${CMAKE_INSTALL_PREFIX}/bin"
