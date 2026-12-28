@@ -907,23 +907,16 @@ Kirigami.ApplicationWindow {
                                     columnSpacing: Kirigami.Units.smallSpacing
 
                                     FormLabel { text: qsTr("Cubemap (px)") }
-                                    ComboBox {
-                                        model: [256, 512, 1024, 2048, 3072, 4096, 8192]
-                                        currentIndex: Math.max(0, model.indexOf(controller.cubemapResolution))
-                                        displayText: currentValue + "x" + currentValue + " px"
-                                        delegate: ItemDelegate { text: modelData + "x" + modelData + " px" }
-                                        onActivated: controller.cubemapResolution = model[index]
+                                    ResolutionComboBox {
+                                        value: controller.cubemapResolution
+                                        onActivated: index => controller.cubemapResolution = model[index]
                                         Layout.fillWidth: true
                                     }
 
                                     FormLabel { text: qsTr("Resolution (px)") }
-                                    ComboBox {
-                                        model: [256, 512, 1024, 2048, 3072, 4096, 8192]
-                                        currentIndex: Math.max(0, model.indexOf(controller.resolution))
-                                        textRole: ""
-                                        displayText: currentValue + "x" + currentValue + " px"
-                                        delegate: ItemDelegate { text: modelData + "x" + modelData + " px" }
-                                        onActivated: controller.resolution = model[index]
+                                    ResolutionComboBox {
+                                        value: controller.resolution
+                                        onActivated: index => controller.resolution = model[index]
                                         Layout.fillWidth: true
                                     }
 

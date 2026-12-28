@@ -212,6 +212,8 @@ StitchController::StitchController(QObject *parent)
     StitchSettings::self()->load();
     applyApplicationSettings();
     loadRecentJobs();
+    // The names of the output subfolders are always taken from the settings
+    connect(StitchSettings::self(), &StitchSettings::configChanged, this, &StitchController::emitCommandSignals);
 
     m_progressTimer.setInterval(1000);
     connect(&m_progressTimer, &QTimer::timeout, this, [this]() {

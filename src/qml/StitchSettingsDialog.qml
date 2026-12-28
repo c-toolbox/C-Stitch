@@ -68,8 +68,8 @@ Dialog {
         fisheyeFovSpin.value = Math.round(StitchSettings.fisheyeFov)
         domeDiameterSpin.value = Math.round(StitchSettings.domeDiameter * 100)
         eyeSeparationSpin.value = Math.round(StitchSettings.eyeSeparation * 1000)
-        resolutionCombo.currentIndex = Math.max(0, resolutionCombo.model.indexOf(StitchSettings.resolution))
-        cubemapResolutionCombo.currentIndex = Math.max(0, cubemapResolutionCombo.model.indexOf(StitchSettings.cubemapResolution))
+        resolutionCombo.value = StitchSettings.resolution
+        cubemapResolutionCombo.value = StitchSettings.cubemapResolution
         formatCombo.currentIndex = Math.max(0, formatCombo.model.indexOf(StitchSettings.format))
         compressionSpin.value = StitchSettings.compression
         qualitySpin.value = StitchSettings.quality
@@ -114,8 +114,8 @@ Dialog {
         fisheyeFovSpin.value = Math.round(root.controller.fisheyeFov)
         domeDiameterSpin.value = Math.round(root.controller.domeDiameter * 100)
         eyeSeparationSpin.value = Math.round(root.controller.eyeSeparation * 1000)
-        resolutionCombo.currentIndex = Math.max(0, resolutionCombo.model.indexOf(root.controller.resolution))
-        cubemapResolutionCombo.currentIndex = Math.max(0, cubemapResolutionCombo.model.indexOf(root.controller.cubemapResolution))
+        resolutionCombo.value = root.controller.resolution
+        cubemapResolutionCombo.value = root.controller.cubemapResolution
         formatCombo.currentIndex = Math.max(0, formatCombo.model.indexOf(root.controller.format))
         compressionSpin.value = root.controller.compression
         qualitySpin.value = root.controller.quality
@@ -158,8 +158,8 @@ Dialog {
         StitchSettings.fisheyeFov = fisheyeFovSpin.value
         StitchSettings.domeDiameter = domeDiameterSpin.value / 100
         StitchSettings.eyeSeparation = eyeSeparationSpin.value / 1000
-        StitchSettings.resolution = resolutionCombo.currentValue
-        StitchSettings.cubemapResolution = cubemapResolutionCombo.currentValue
+        StitchSettings.resolution = resolutionCombo.value
+        StitchSettings.cubemapResolution = cubemapResolutionCombo.value
         StitchSettings.format = formatCombo.currentText
         StitchSettings.compression = compressionSpin.value
         StitchSettings.quality = qualitySpin.value
@@ -201,8 +201,8 @@ Dialog {
         fisheyeFovSpin.value = Math.round(StitchSettings.defaultFisheyeFovValue)
         domeDiameterSpin.value = Math.round(StitchSettings.defaultDomeDiameterValue * 100)
         eyeSeparationSpin.value = Math.round(StitchSettings.defaultEyeSeparationValue * 1000)
-        resolutionCombo.currentIndex = Math.max(0, resolutionCombo.model.indexOf(StitchSettings.defaultResolutionValue))
-        cubemapResolutionCombo.currentIndex = Math.max(0, cubemapResolutionCombo.model.indexOf(StitchSettings.defaultCubemapResolutionValue))
+        resolutionCombo.value = StitchSettings.defaultResolutionValue
+        cubemapResolutionCombo.value = StitchSettings.defaultCubemapResolutionValue
         formatCombo.currentIndex = Math.max(0, formatCombo.model.indexOf(StitchSettings.defaultFormatValue))
         compressionSpin.value = StitchSettings.defaultCompressionValue
         qualitySpin.value = StitchSettings.defaultQualityValue
@@ -308,15 +308,15 @@ Dialog {
                     font.bold: true
                 }
                 Label {
-                    text: qsTr("  • %1/%2/").arg(outputDirectoryField.text).arg(outputNameField.text)
+                    text: qsTr("  • %1/%2/%3/").arg(outputDirectoryField.text).arg(outputNameField.text).arg(monoSubDirField.text)
                     opacity: 0.85
                 }
                 Label {
-                    text: qsTr("  • %1/%2_L/").arg(outputDirectoryField.text).arg(outputNameField.text)
+                    text: qsTr("  • %1/%2/%3/").arg(outputDirectoryField.text).arg(outputNameField.text).arg(leftSubDirField.text)
                     opacity: 0.85
                 }
                 Label {
-                    text: qsTr("  • %1/%2_R/").arg(outputDirectoryField.text).arg(outputNameField.text)
+                    text: qsTr("  • %1/%2/%3/").arg(outputDirectoryField.text).arg(outputNameField.text).arg(rightSubDirField.text)
                     opacity: 0.85
                 }
 
@@ -352,8 +352,8 @@ Dialog {
                 SpinBox { id: fisheyeFovSpin; Kirigami.FormData.label: qsTr("Fisheye FOV (deg):"); from: 1; to: 180; editable: true }
                 SpinBox { id: domeDiameterSpin; Kirigami.FormData.label: qsTr("Dome diameter (m):"); from: 1; to: 10000; editable: true; textFromValue: function(value, locale) { return Number(value / 100).toLocaleString(locale, "f", 2) }; valueFromText: function(text, locale) { return Math.round(Number.fromLocaleString(locale, text) * 100) } }
                 SpinBox { id: eyeSeparationSpin; Kirigami.FormData.label: qsTr("Eye separation (m):"); from: 0; to: 500; editable: true; textFromValue: function(value, locale) { return Number(value / 1000).toLocaleString(locale, "f", 3) }; valueFromText: function(text, locale) { return Math.round(Number.fromLocaleString(locale, text) * 1000) } }
-                ComboBox { id: resolutionCombo; Kirigami.FormData.label: qsTr("Resolution (px):"); model: [256, 512, 1024, 2048, 3072, 4096, 8192]; displayText: currentValue + "x" + currentValue + " px"; delegate: ItemDelegate { text: modelData + "x" + modelData + " px"; width: ListView.view.width } }
-                ComboBox { id: cubemapResolutionCombo; Kirigami.FormData.label: qsTr("Cubemap (px):"); model: [256, 512, 1024, 2048, 3072, 4096, 8192]; displayText: currentValue + "x" + currentValue + " px"; delegate: ItemDelegate { text: modelData + "x" + modelData + " px"; width: ListView.view.width } }
+                ResolutionComboBox { id: resolutionCombo; Kirigami.FormData.label: qsTr("Resolution (px):"); onActivated: index => value = model[index] }
+                ResolutionComboBox { id: cubemapResolutionCombo; Kirigami.FormData.label: qsTr("Cubemap (px):"); onActivated: index => value = model[index] }
 
                 ComboBox { id: formatCombo; Kirigami.FormData.label: qsTr("Format:"); model: ["png", "jpeg", "tga"] }
                 SpinBox { id: compressionSpin; Kirigami.FormData.label: qsTr("Compression:"); from: 0; to: 9; editable: true }
@@ -417,9 +417,6 @@ Dialog {
                 onClicked: {
                     root.storeFields()
                     StitchSettings.save()
-                    if (root.controller) {
-                        root.controller.applyApplicationSettings()
-                    }
                 }
             }
             Button {

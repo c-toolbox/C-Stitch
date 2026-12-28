@@ -63,6 +63,7 @@ endif()
 # The queue list is shared with C-Job, like its model
 set(CSTITCH_QML_FILES
     qml/Main.qml
+    qml/ResolutionComboBox.qml
     qml/StitchSettingsDialog.qml
     cjob/src/qml/JobQueueView.qml
 )
