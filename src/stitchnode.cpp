@@ -108,6 +108,7 @@ struct SequencePattern {
     std::string suffix;
     int digitCount = 0;
     bool numbered = false;
+    bool leadingZero = false;
 };
 
 struct FileSizeObservation {
@@ -419,6 +420,7 @@ SequencePattern parseSequencePattern(const std::filesystem::path &path)
     pattern.numbered = digitCount > 0;
     pattern.digitCount = digitCount;
     pattern.prefix = pattern.numbered ? stem.substr(0, stem.size() - static_cast<std::size_t>(digitCount)) : stem;
+    pattern.leadingZero = pattern.numbered && stem[pattern.prefix.size()] == '0';
     return pattern;
 }
 
@@ -431,7 +433,16 @@ std::filesystem::path framePathFor(const std::filesystem::path &path, int frameI
 
     std::ostringstream filename;
     filename << pattern.prefix << std::setw(pattern.digitCount) << std::setfill('0') << frameIndex << pattern.suffix;
-    return pattern.directory / filename.str();
+    const std::filesystem::path framePath = pattern.directory / filename.str();
+
+    // Without a leading zero the number can also be from a sequence without padding (..., 9, 10, ...)
+    const std::filesystem::path unpaddedPath = pattern.directory / std::format("{}{}{}", pattern.prefix, frameIndex, pattern.suffix);
+    std::error_code error;
+    if (!pattern.leadingZero && unpaddedPath != framePath
+        && !std::filesystem::exists(framePath, error) && std::filesystem::exists(unpaddedPath, error)) {
+        return unpaddedPath;
+    }
+    return framePath;
 }
 
 RgbaImage convertToRgba(const CStitch::Wuffs::Image &image)
@@ -493,11 +504,13 @@ bool loadImage(const std::filesystem::path &path, RgbaImage &image, CStitch::Wuf
     return true;
 }
 
-bool loadImageWithAttempts(const std::filesystem::path &path, RgbaImage &image, CStitch::Wuffs::DecodeContext &context, const StitchJob &job, std::string *error)
+bool loadImageWithAttempts(const std::filesystem::path &facePath, int frameIndex, RgbaImage &image, CStitch::Wuffs::DecodeContext &context, const StitchJob &job, std::string *error)
 {
     std::string lastError;
     const int attempts = std::max(1, job.loadAttemptsMax);
     for (int attempt = 1; attempt <= attempts; ++attempt) {
+        // Looked up every time, since the file may not have been there before
+        const std::filesystem::path path = framePathFor(facePath, frameIndex);
         std::error_code beforeError;
         const std::uintmax_t beforeSize = std::filesystem::file_size(path, beforeError);
 
@@ -563,7 +576,6 @@ struct LoadedFrame {
 struct LoadTask {
     std::shared_ptr<LoadedFrame> frame;
     std::size_t faceIndex = 0;
-    std::filesystem::path path;
 };
 
 class CubemapFrameLoader {
@@ -656,7 +668,7 @@ private:
             m_frames.push_back(frame);
 
             for (std::size_t faceIndex = 0; faceIndex < m_inputPaths.size(); ++faceIndex) {
-                m_tasks.push_back({ frame, faceIndex, framePathFor(m_inputPaths[faceIndex], frame->frameIndex) });
+                m_tasks.push_back({ frame, faceIndex });
             }
             ++m_scheduledFrames;
         }
@@ -681,7 +693,7 @@ private:
 
             RgbaImage image;
             std::string error;
-            const bool ok = loadImageWithAttempts(task.path, image, context, m_job, &error);
+            const bool ok = loadImageWithAttempts(m_inputPaths[task.faceIndex], task.frame->frameIndex, image, context, m_job, &error);
 
             {
                 std::lock_guard lock(m_mutex);
@@ -691,7 +703,7 @@ private:
                 else {
                     task.frame->failed = true;
                     if (task.frame->error.empty()) {
-                        task.frame->error = error.empty() ? std::format("Could not load {}", task.path.string()) : error;
+                        task.frame->error = error;
                     }
                 }
                 --task.frame->remainingFaces;
