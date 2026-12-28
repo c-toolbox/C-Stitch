@@ -30,7 +30,7 @@ C-Stitch follows the C-Slice application model: the UI is the master process, an
 - Use off-axis stereo controls for eye separation and dome diameter.
 - Choose fisheye field of view values beyond the classic 180 degree case.
 - Decode images with Wuffs and render with SGCT/OpenGL.
-- Save PNG, JPEG, and TGA output through a local threaded stb writer.
+- Save PNG, JPEG, and TGA output on several threads.
 - Index numbered image sequences before long stitch jobs.
 
 ## Backend
@@ -40,4 +40,5 @@ C-Stitch is based on these open source projects:
 - [SGCT](https://sgct.github.io/) for the OpenGL rendering and projection pipeline.
 - [Qt](https://www.qt.io/) and [KDE Frameworks](https://develop.kde.org/products/frameworks/) for the master UI and settings.
 - [Wuffs](https://github.com/google/wuffs) for image decoding.
-- [stb](https://github.com/nothings/stb) for local image writing.
+- [libpng](http://www.libpng.org/pub/png/libpng.html) for saving PNG images.
+- [stb](https://github.com/nothings/stb) for saving JPEG and TGA images.
