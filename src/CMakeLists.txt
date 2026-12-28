@@ -198,7 +198,7 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
         install(CODE [[
             message("Copying Qt/KDE plugins folder")
         ]])
-        install(DIRECTORY "${_qt_dir}/plugins" DESTINATION "${CMAKE_INSTALL_PREFIX}/bin" FILES_MATCHING PATTERN "*.dll")
+        install(DIRECTORY "${_qt_dir}/plugins" DESTINATION bin FILES_MATCHING PATTERN "*.dll")
     endif()
 
     option(CSTITCH_INSTALL_QML_FROM_CRAFT "Copy complete qml folder for Qt/KDE" ON)
@@ -206,10 +206,10 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
         install(CODE [[
             message("Copying KDE qml folder")
         ]])
-        install(DIRECTORY "${_qt_dir}/qml" DESTINATION "${CMAKE_INSTALL_PREFIX}/bin" FILES_MATCHING PATTERN "*.dll")
-        install(DIRECTORY "${_qt_dir}/qml" DESTINATION "${CMAKE_INSTALL_PREFIX}/bin" FILES_MATCHING PATTERN "*.qmltypes")
-        install(DIRECTORY "${_qt_dir}/qml" DESTINATION "${CMAKE_INSTALL_PREFIX}/bin" FILES_MATCHING PATTERN "qmldir")
-        install(DIRECTORY "${_qt_dir}/qml/org" DESTINATION "${CMAKE_INSTALL_PREFIX}/bin/qml")
+        install(DIRECTORY "${_qt_dir}/qml" DESTINATION bin FILES_MATCHING PATTERN "*.dll")
+        install(DIRECTORY "${_qt_dir}/qml" DESTINATION bin FILES_MATCHING PATTERN "*.qmltypes")
+        install(DIRECTORY "${_qt_dir}/qml" DESTINATION bin FILES_MATCHING PATTERN "qmldir")
+        install(DIRECTORY "${_qt_dir}/qml/org" DESTINATION bin/qml)
     endif()
 
     set_property(TARGET ${TARGET_NAME} PROPERTY VS_DEBUGGER_WORKING_DIRECTORY $<TARGET_FILE_DIR:${TARGET_NAME}>)
