@@ -238,8 +238,9 @@ bool readImageInfo(const std::filesystem::path &path, ImageInfo &info, DecodeCon
 {
 #if CSTITCH_WITH_WUFFS
     // The image configuration lives in the header, so read only the start of the file. A JPEG
-    // with large metadata segments can need more; then the whole file is read and decoded again.
-    constexpr std::streamsize headerBytes = 256 * 1024;
+    // with large metadata segments can need more; then a larger part and at last the whole file
+    // is read and decoded again.
+    std::streamsize headerBytes = 4 * 1024;
     std::vector<unsigned char> &bytes = context.m_impl->encodedBytes;
     bool wholeFile = false;
     if (!readFile(path, bytes, errorMessage, headerBytes, &wholeFile)) {
@@ -269,7 +270,8 @@ bool readImageInfo(const std::filesystem::path &path, ImageInfo &info, DecodeCon
         if (status.repr != wuffs_base__suspension__short_read || wholeFile) {
             break;
         }
-        if (!readFile(path, bytes, errorMessage, -1, &wholeFile)) {
+        headerBytes = headerBytes == 4 * 1024 ? 256 * 1024 : -1;
+        if (!readFile(path, bytes, errorMessage, headerBytes, &wholeFile)) {
             return false;
         }
     }
