@@ -183,6 +183,15 @@ QUrl StitchApplication::pathToUrl(const QString &path) const
     return QUrl::fromLocalFile(QDir::fromNativeSeparators(path));
 }
 
+QUrl StitchApplication::pathToFolderUrl(const QString &path) const
+{
+    if (path.trimmed().isEmpty()) {
+        return QUrl();
+    }
+    const QFileInfo info(QDir::fromNativeSeparators(path));
+    return QUrl::fromLocalFile(info.isDir() ? info.absoluteFilePath() : info.absolutePath());
+}
+
 QString StitchApplication::urlToPath(const QUrl &url) const
 {
     return QDir::toNativeSeparators(url.toLocalFile());

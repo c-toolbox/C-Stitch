@@ -31,6 +31,7 @@ public:
 
     Q_INVOKABLE QString version() const;
     Q_INVOKABLE QUrl pathToUrl(const QString &path) const;
+    Q_INVOKABLE QUrl pathToFolderUrl(const QString &path) const;  // The folder itself, or the one of a file
     Q_INVOKABLE QString urlToPath(const QUrl &url) const;
     Q_INVOKABLE QString stitchDataPath(const QString &relativePath) const;
 

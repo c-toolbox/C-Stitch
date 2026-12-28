@@ -78,13 +78,13 @@ Kirigami.ApplicationWindow {
 
     function chooseFacePath(target, currentPath) {
         faceDialog.target = target
-        faceDialog.currentFolder = currentPath
+        faceDialog.currentFolder = app.pathToFolderUrl(currentPath)
         faceDialog.open()
     }
 
     function chooseOutputDirectory(target, currentPath) {
         outputDirectoryDialog.target = target
-        outputDirectoryDialog.currentFolder = currentPath
+        outputDirectoryDialog.currentFolder = app.pathToFolderUrl(currentPath)
         outputDirectoryDialog.open()
     }
 
@@ -823,22 +823,13 @@ Kirigami.ApplicationWindow {
                                             .arg(Math.round(controller.progress * 100))
                                         Layout.preferredWidth: Kirigami.Units.gridUnit * 8
                                     }
-
-                                    FormLabel { text: controller.running ? qsTr("Loaded") : qsTr("Loaded") }
-                                    Label {
-                                        text: qsTr("%1/%2 (%3%)")
-                                            .arg(controller.progressCompleted)
-                                            .arg(controller.progressTotal)
-                                            .arg(Math.round(controller.progress * 100))
-                                        Layout.preferredWidth: Kirigami.Units.gridUnit * 8
-                                    }
                                 }
 
                                 Kirigami.InlineMessage {
                                     Layout.fillWidth: true
                                     type: Kirigami.MessageType.Error
                                     icon.source: "dialog-error"
-                                    visible: false
+                                    visible: controller.lastRunFailed
                                     text: qsTr("An error occurred. See the Log for details.")
                                     showCloseButton: false
                                 }

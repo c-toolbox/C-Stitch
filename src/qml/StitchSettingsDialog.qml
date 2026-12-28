@@ -240,13 +240,13 @@ Dialog {
 
     function pickFile(field) {
         faceDialog.targetField = field
-        faceDialog.currentFolder = field.text
+        faceDialog.currentFolder = app.pathToFolderUrl(field.text)
         faceDialog.open()
     }
 
     function pickDirectory(field) {
         directoryDialog.targetField = field
-        directoryDialog.currentFolder = field.text
+        directoryDialog.currentFolder = app.pathToFolderUrl(field.text)
         directoryDialog.open()
     }
 

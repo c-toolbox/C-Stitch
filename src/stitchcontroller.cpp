@@ -245,7 +245,7 @@ StitchController::~StitchController()
 QString StitchController::normalizedPath(QString path)
 {
     path = path.trimmed();
-    if (path.startsWith(QStringLiteral("file:///"))) {
+    if (path.startsWith(QStringLiteral("file://"))) {
         path = QUrl(path).toLocalFile();
     }
     return QDir::toNativeSeparators(path);
@@ -754,6 +754,7 @@ void StitchController::setBottomRotation(int rotation)
 }
 
 bool StitchController::running() const { return !m_activeProcesses.isEmpty(); }
+bool StitchController::lastRunFailed() const { return m_lastRunFailed; }
 bool StitchController::sequenceIndexing() const { return m_sequenceIndexing; }
 QString StitchController::sequenceStatus() const { return m_sequenceStatus; }
 int StitchController::progressCompleted() const { return m_progressCompleted; }
@@ -905,12 +906,17 @@ QVector<StitchController::ProcessLaunch> StitchController::buildLaunches(const J
 
 QString StitchController::quoteArgument(const QString &argument)
 {
-    QString quoted = argument;
-    quoted.replace(QLatin1Char('"'), QStringLiteral("\\\""));
-    if (quoted.contains(QLatin1Char(' ')) || quoted.contains(QLatin1Char('\t')) || quoted.contains(QLatin1Char('\\'))) {
-        return QStringLiteral("\"") + quoted + QStringLiteral("\"");
+    static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9_.:/+-]+$"));
+    if (plain.match(argument).hasMatch()) {
+        return argument;
     }
-    return quoted;
+    // Backslashes are only special in front of a quote, where they must be doubled
+    static const QRegularExpression backslashesAndQuote(QStringLiteral("(\\\\*)\""));
+    static const QRegularExpression backslashesAtEnd(QStringLiteral("(\\\\+)$"));
+    QString quoted = argument;
+    quoted.replace(backslashesAndQuote, QStringLiteral("\\1\\1\\\""));
+    quoted.replace(backslashesAtEnd, QStringLiteral("\\1\\1"));
+    return QLatin1Char('"') + quoted + QLatin1Char('"');
 }
 
 QString StitchController::commandLinePreview() const
@@ -922,7 +928,11 @@ QString StitchController::commandLinePreview() const
     const QVector<ProcessLaunch> launches = buildLaunches(currentJobInfo(), false);
     
     for (const ProcessLaunch &launch : launches) {
-        output << launch.arguments.join(QLatin1Char(' '));
+        QStringList arguments;
+        for (const QString &argument : launch.arguments) {
+            arguments << quoteArgument(argument);
+        }
+        output << arguments.join(QLatin1Char(' '));
     }
     
     return output.join(QLatin1Char('\n'));
@@ -1074,6 +1084,8 @@ bool StitchController::startJob(const JobInfo &job, bool verifyOnly, const QStri
 
     m_abortRequested = false;
     m_runIncomplete = false;
+    m_lastRunFailed = false;
+    Q_EMIT lastRunFailedChanged();
     m_runFailedFrames.clear();
     m_runningRecentId.clear();
     m_runningQueueJobId = queueJobId;
@@ -1264,6 +1276,8 @@ void StitchController::finishJob()
     const bool onlyFramesFailed = !failedFrames.isEmpty() && !m_runIncomplete;
     m_abortRequested = false;
     m_runFailedFrames.clear();
+    m_lastRunFailed = !succeeded && !aborted;
+    Q_EMIT lastRunFailedChanged();
 
     if (!failedFrames.isEmpty()) {
         appendLog(QStringLiteral("%1 frame(s) could not be loaded or saved: %2")

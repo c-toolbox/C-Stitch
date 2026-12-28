@@ -61,6 +61,7 @@ class StitchController : public QObject {
     Q_PROPERTY(int topRotation READ topRotation WRITE setTopRotation NOTIFY rotationsChanged)
     Q_PROPERTY(int bottomRotation READ bottomRotation WRITE setBottomRotation NOTIFY rotationsChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
+    Q_PROPERTY(bool lastRunFailed READ lastRunFailed NOTIFY lastRunFailedChanged)
     Q_PROPERTY(bool sequenceIndexing READ sequenceIndexing NOTIFY sequenceStatusChanged)
     Q_PROPERTY(QString sequenceStatus READ sequenceStatus NOTIFY sequenceStatusChanged)
     Q_PROPERTY(int progressCompleted READ progressCompleted NOTIFY progressChanged)
@@ -176,6 +177,7 @@ public:
     void setBottomRotation(int rotation);
 
     bool running() const;
+    bool lastRunFailed() const;
     bool sequenceIndexing() const;
     QString sequenceStatus() const;
     int progressCompleted() const;
@@ -239,6 +241,7 @@ Q_SIGNALS:
     void sequenceChanged();
     void rotationsChanged();
     void runningChanged();
+    void lastRunFailedChanged();
     void sequenceStatusChanged();
     void progressChanged();
     void commandLinePreviewChanged();
@@ -433,6 +436,7 @@ private:
     QString m_runningQueueJobId;  // Job ID of the queue entry being stitched (empty = not from the queue)
     bool m_abortRequested = false;
     bool m_runIncomplete = false;  // A process of the run failed before it had tried all its frames
+    bool m_lastRunFailed = false;
     QVector<int> m_runFailedFrames;  // FailedFrame indices collected across the processes of one run
     int m_editingInternalQueueIndex = -1;
     bool m_sequenceIndexing = false;
