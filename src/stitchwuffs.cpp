@@ -30,13 +30,7 @@
 #define WUFFS_CONFIG__MODULE__TARGA
 #define WUFFS_CONFIG__MODULE__ZLIB
 #define WUFFS_CONFIG__DST_PIXEL_FORMAT__ENABLE_ALLOWLIST
-#define WUFFS_CONFIG__DST_PIXEL_FORMAT__ALLOW_Y
-#define WUFFS_CONFIG__DST_PIXEL_FORMAT__ALLOW_BGR
 #define WUFFS_CONFIG__DST_PIXEL_FORMAT__ALLOW_BGRA_NONPREMUL
-#define WUFFS_CONFIG__DST_PIXEL_FORMAT__ALLOW_BGRA_PREMUL
-#define WUFFS_CONFIG__DST_PIXEL_FORMAT__ALLOW_RGB
-#define WUFFS_CONFIG__DST_PIXEL_FORMAT__ALLOW_RGBA_NONPREMUL
-#define WUFFS_CONFIG__DST_PIXEL_FORMAT__ALLOW_RGBA_PREMUL
 #include <wuffs-unsupported-snapshot.c>
 
 namespace {
@@ -115,40 +109,6 @@ wuffs_base__image_decoder *resetDecoder(DecoderSlot &slot, Alloc alloc, Initiali
     return reinterpret_cast<wuffs_base__image_decoder *>(slot.decoder);
 }
 
-struct PixelFormatChoice {
-    uint32_t wuffsFormat = WUFFS_BASE__PIXEL_FORMAT__RGB;
-    CStitch::Wuffs::Image::PixelDataFormat imageFormat = CStitch::Wuffs::Image::PixelDataFormat::Rgb8;
-};
-
-PixelFormatChoice choosePixelFormat(wuffs_base__pixel_format sourceFormat)
-{
-    switch (sourceFormat.repr) {
-        case WUFFS_BASE__PIXEL_FORMAT__Y:
-            return { WUFFS_BASE__PIXEL_FORMAT__Y, CStitch::Wuffs::Image::PixelDataFormat::Gray8 };
-        case WUFFS_BASE__PIXEL_FORMAT__BGR:
-            return { WUFFS_BASE__PIXEL_FORMAT__BGR, CStitch::Wuffs::Image::PixelDataFormat::Bgr8 };
-        case WUFFS_BASE__PIXEL_FORMAT__RGB:
-            return { WUFFS_BASE__PIXEL_FORMAT__RGB, CStitch::Wuffs::Image::PixelDataFormat::Rgb8 };
-        case WUFFS_BASE__PIXEL_FORMAT__BGRA_NONPREMUL:
-        case WUFFS_BASE__PIXEL_FORMAT__BGRA_PREMUL:
-        case WUFFS_BASE__PIXEL_FORMAT__BGRA_BINARY:
-            return { sourceFormat.repr == WUFFS_BASE__PIXEL_FORMAT__BGRA_PREMUL ? WUFFS_BASE__PIXEL_FORMAT__BGRA_PREMUL : WUFFS_BASE__PIXEL_FORMAT__BGRA_NONPREMUL,
-                CStitch::Wuffs::Image::PixelDataFormat::Bgra8 };
-        case WUFFS_BASE__PIXEL_FORMAT__RGBA_NONPREMUL:
-        case WUFFS_BASE__PIXEL_FORMAT__RGBA_PREMUL:
-        case WUFFS_BASE__PIXEL_FORMAT__RGBA_BINARY:
-            return { sourceFormat.repr == WUFFS_BASE__PIXEL_FORMAT__RGBA_PREMUL ? WUFFS_BASE__PIXEL_FORMAT__RGBA_PREMUL : WUFFS_BASE__PIXEL_FORMAT__RGBA_NONPREMUL,
-                CStitch::Wuffs::Image::PixelDataFormat::Rgba8 };
-        default:
-            break;
-    }
-
-    const bool hasAlpha = wuffs_base__pixel_format__transparency(&sourceFormat) != WUFFS_BASE__PIXEL_ALPHA_TRANSPARENCY__OPAQUE;
-    return hasAlpha
-        ? PixelFormatChoice{ WUFFS_BASE__PIXEL_FORMAT__BGRA_NONPREMUL, CStitch::Wuffs::Image::PixelDataFormat::Bgra8 }
-        : PixelFormatChoice{ WUFFS_BASE__PIXEL_FORMAT__BGR, CStitch::Wuffs::Image::PixelDataFormat::Bgr8 };
-}
-
 std::string statusMessage(const char *fallback, const wuffs_base__status &status, const std::filesystem::path &path)
 {
     std::string message = fallback;
@@ -201,26 +161,6 @@ DecodeContext::DecodeContext()
 }
 
 DecodeContext::~DecodeContext() = default;
-
-std::size_t Image::bytesPerPixel() const
-{
-    switch (format) {
-        case PixelDataFormat::Gray8: return 1;
-        case PixelDataFormat::Rgb8:
-        case PixelDataFormat::Bgr8: return 3;
-        case PixelDataFormat::Rgba8:
-        case PixelDataFormat::Bgra8: return 4;
-    }
-    return 0;
-}
-
-std::size_t Image::byteSize() const
-{
-    if (width <= 0 || height <= 0) {
-        return 0;
-    }
-    return static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * bytesPerPixel();
-}
 
 bool decodeFile(const std::filesystem::path &path, Image &image, std::string *errorMessage)
 {
@@ -336,9 +276,8 @@ bool decodeFile(const std::filesystem::path &path, Image &image, DecodeContext &
         return false;
     }
 
-    const PixelFormatChoice pixelFormat = choosePixelFormat(wuffs_base__pixel_config__pixel_format(&imageConfig.pixcfg));
     wuffs_base__pixel_config pixelConfig = wuffs_base__null_pixel_config();
-    wuffs_base__pixel_config__set(&pixelConfig, pixelFormat.wuffsFormat, WUFFS_BASE__PIXEL_SUBSAMPLING__NONE, width, height);
+    wuffs_base__pixel_config__set(&pixelConfig, WUFFS_BASE__PIXEL_FORMAT__BGRA_NONPREMUL, WUFFS_BASE__PIXEL_SUBSAMPLING__NONE, width, height);
     const uint64_t pixelBufferLength = wuffs_base__pixel_config__pixbuf_len(&pixelConfig);
     const uint64_t workBufferLength = decoder->workbuf_len().max_incl;
     if (pixelBufferLength == 0 || pixelBufferLength > static_cast<uint64_t>(std::numeric_limits<std::size_t>::max()) ||
@@ -349,7 +288,6 @@ bool decodeFile(const std::filesystem::path &path, Image &image, DecodeContext &
 
     image.width = static_cast<int>(width);
     image.height = static_cast<int>(height);
-    image.format = pixelFormat.imageFormat;
     image.pixels.resize(static_cast<std::size_t>(pixelBufferLength));
     context.m_impl->workBuffer.resize(static_cast<std::size_t>(workBufferLength));
 

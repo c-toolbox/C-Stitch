@@ -20,22 +20,11 @@ struct ImageInfo {
     int height = 0;
 };
 
+// 8 bits per channel in the order blue, green, red, alpha; not multiplied with alpha; highest row first
 struct Image {
-    enum class PixelDataFormat {
-        Gray8,
-        Rgb8,
-        Bgr8,
-        Rgba8,
-        Bgra8
-    };
-
     int width = 0;
     int height = 0;
-    PixelDataFormat format = PixelDataFormat::Rgb8;
     std::vector<unsigned char> pixels;
-
-    std::size_t bytesPerPixel() const;
-    std::size_t byteSize() const;
 };
 
 class DecodeContext {

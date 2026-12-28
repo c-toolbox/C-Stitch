@@ -13,12 +13,10 @@
 #include <sgct/commandline.h>
 #include <sgct/config.h>
 #include <sgct/engine.h>
-#include <sgct/image.h>
 #include <sgct/opengl.h>
 #include <sgct/projection/fisheye.h>
 #include <sgct/projection/nonlinearprojection.h>
 #include <sgct/shadermanager.h>
-#include <sgct/texturemanager.h>
 #include <sgct/user.h>
 #include <sgct/viewport.h>
 #include <sgct/window.h>
@@ -58,12 +56,6 @@
 #include <vector>
 
 namespace {
-
-struct RgbaImage {
-    int width = 0;
-    int height = 0;
-    std::vector<std::uint8_t> pixels;
-};
 
 enum class EyeMode {
     Mono,
@@ -485,66 +477,22 @@ std::filesystem::path framePathFor(const std::filesystem::path &path, int frameI
     return framePath;
 }
 
-RgbaImage convertToRgba(const CStitch::Wuffs::Image &image)
+bool loadImage(const std::filesystem::path &path, CStitch::Wuffs::Image &image, CStitch::Wuffs::DecodeContext &context, std::string *error)
 {
-    RgbaImage output;
-    output.width = image.width;
-    output.height = image.height;
-    output.pixels.resize(static_cast<std::size_t>(output.width) * static_cast<std::size_t>(output.height) * 4u);
-
-    const std::size_t bytesPerPixel = image.bytesPerPixel();
-    for (int y = 0; y < output.height; ++y) {
-        for (int x = 0; x < output.width; ++x) {
-            const std::size_t src = (static_cast<std::size_t>(y) * static_cast<std::size_t>(output.width) + static_cast<std::size_t>(x)) * bytesPerPixel;
-            const std::size_t dst = (static_cast<std::size_t>(y) * static_cast<std::size_t>(output.width) + static_cast<std::size_t>(x)) * 4u;
-            switch (image.format) {
-                case CStitch::Wuffs::Image::PixelDataFormat::Gray8:
-                    output.pixels[dst + 0] = image.pixels[src];
-                    output.pixels[dst + 1] = image.pixels[src];
-                    output.pixels[dst + 2] = image.pixels[src];
-                    output.pixels[dst + 3] = 255;
-                    break;
-                case CStitch::Wuffs::Image::PixelDataFormat::Rgb8:
-                    output.pixels[dst + 0] = image.pixels[src + 0];
-                    output.pixels[dst + 1] = image.pixels[src + 1];
-                    output.pixels[dst + 2] = image.pixels[src + 2];
-                    output.pixels[dst + 3] = 255;
-                    break;
-                case CStitch::Wuffs::Image::PixelDataFormat::Bgr8:
-                    output.pixels[dst + 0] = image.pixels[src + 2];
-                    output.pixels[dst + 1] = image.pixels[src + 1];
-                    output.pixels[dst + 2] = image.pixels[src + 0];
-                    output.pixels[dst + 3] = 255;
-                    break;
-                case CStitch::Wuffs::Image::PixelDataFormat::Rgba8:
-                    output.pixels[dst + 0] = image.pixels[src + 0];
-                    output.pixels[dst + 1] = image.pixels[src + 1];
-                    output.pixels[dst + 2] = image.pixels[src + 2];
-                    output.pixels[dst + 3] = image.pixels[src + 3];
-                    break;
-                case CStitch::Wuffs::Image::PixelDataFormat::Bgra8:
-                    output.pixels[dst + 0] = image.pixels[src + 2];
-                    output.pixels[dst + 1] = image.pixels[src + 1];
-                    output.pixels[dst + 2] = image.pixels[src + 0];
-                    output.pixels[dst + 3] = image.pixels[src + 3];
-                    break;
-            }
-        }
-    }
-    return output;
-}
-
-bool loadImage(const std::filesystem::path &path, RgbaImage &image, CStitch::Wuffs::DecodeContext &context, std::string *error)
-{
-    CStitch::Wuffs::Image decoded;
-    if (!CStitch::Wuffs::decodeFile(path, decoded, context, error)) {
+    if (!CStitch::Wuffs::decodeFile(path, image, context, error)) {
         return false;
     }
-    image = convertToRgba(decoded);
+    // OpenGL wants the lowest row first
+    const std::size_t rowSize = static_cast<std::size_t>(image.width) * 4u;
+    for (int y = 0; y < image.height / 2; ++y) {
+        unsigned char *upper = image.pixels.data() + static_cast<std::size_t>(y) * rowSize;
+        unsigned char *lower = image.pixels.data() + static_cast<std::size_t>(image.height - 1 - y) * rowSize;
+        std::swap_ranges(upper, upper + rowSize, lower);
+    }
     return true;
 }
 
-bool loadImageWithAttempts(const std::filesystem::path &facePath, int frameIndex, RgbaImage &image, CStitch::Wuffs::DecodeContext &context, const StitchJob &job, std::string *error)
+bool loadImageWithAttempts(const std::filesystem::path &facePath, int frameIndex, CStitch::Wuffs::Image &image, CStitch::Wuffs::DecodeContext &context, const StitchJob &job, std::string *error)
 {
     std::string lastError;
     const int attempts = std::max(1, job.loadAttemptsMax);
@@ -580,30 +528,6 @@ bool loadImageWithAttempts(const std::filesystem::path &facePath, int frameIndex
     return false;
 }
 
-sgct::Image toSgctImage(const RgbaImage &image)
-{
-    sgct::Image output;
-    output.setSize(sgct::ivec2{ image.width, image.height });
-    output.setChannels(4);
-    output.setBytesPerChannel(1);
-    output.allocateOrResizeData();
-
-    unsigned char *target = output.data();
-    for (int y = 0; y < image.height; ++y) {
-        const int targetY = image.height - 1 - y;
-        for (int x = 0; x < image.width; ++x) {
-            const std::size_t sourceOffset = (static_cast<std::size_t>(y) * static_cast<std::size_t>(image.width) + static_cast<std::size_t>(x)) * 4u;
-            const std::size_t targetOffset = (static_cast<std::size_t>(targetY) * static_cast<std::size_t>(image.width) + static_cast<std::size_t>(x)) * 4u;
-            target[targetOffset + 0] = image.pixels[sourceOffset + 2];
-            target[targetOffset + 1] = image.pixels[sourceOffset + 1];
-            target[targetOffset + 2] = image.pixels[sourceOffset + 0];
-            target[targetOffset + 3] = image.pixels[sourceOffset + 3];
-        }
-    }
-
-    return output;
-}
-
 std::string faceName(std::size_t index)
 {
     switch (index) {
@@ -618,7 +542,7 @@ std::string faceName(std::size_t index)
 struct LoadedFrame {
     int frameIndex = 0;
     int frameOffset = 0;
-    std::array<RgbaImage, 4> images;
+    std::array<CStitch::Wuffs::Image, 4> images;
     int remainingFaces = 4;
     bool failed = false;
     std::string error;
@@ -659,7 +583,7 @@ public:
         }
     }
 
-    bool next(std::array<RgbaImage, 4> &images, int &frameIndex, int &frameOffset, bool &skipped, std::string &error)
+    bool next(std::array<CStitch::Wuffs::Image, 4> &images, int &frameIndex, int &frameOffset, bool &skipped, std::string &error)
     {
         std::unique_lock lock(m_mutex);
         m_ready.wait(lock, [this]() {
@@ -742,7 +666,7 @@ private:
                 m_tasks.pop_front();
             }
 
-            RgbaImage image;
+            CStitch::Wuffs::Image image;
             std::string error;
             bool ok = false;
             try {
@@ -1047,6 +971,12 @@ struct GpuGeometry {
     std::array<GLuint, 4> ibos = { 0, 0, 0, 0 };
 };
 
+struct GpuFaceTexture {
+    GLuint id = 0;
+    int width = 0;
+    int height = 0;
+};
+
 struct GpuFxaaPass {
     GLuint texture = 0;
     GLuint framebuffer = 0;
@@ -1056,7 +986,7 @@ struct GpuFxaaPass {
 struct GpuStitchState {
     const StitchJob *job = nullptr;
     std::array<std::filesystem::path, 4> inputPaths;
-    std::array<GLuint, 4> textureIds = { 0, 0, 0, 0 };
+    std::array<GpuFaceTexture, 4> faceTextures;
     std::array<GpuRotation, 4> rotations = {
         GpuRotation::Deg0,
         GpuRotation::Deg0,
@@ -1203,25 +1133,37 @@ GpuRotation gpuRotationForSide(const GpuStitchState &state, GpuSide side)
     return GpuRotation::Deg0;
 }
 
-bool uploadGpuFrame(GpuStitchState &state, const std::array<RgbaImage, 4> &images)
+// Forgets the errors of earlier calls, so that glGetError() is about the next ones
+void clearGpuErrors()
 {
-    for (GLuint &textureId : state.textureIds) {
-        if (textureId != 0) {
-            sgct::TextureManager::instance().removeTexture(textureId);
-            textureId = 0;
+    for (int count = 0; count < 100 && glGetError() != GL_NO_ERROR; ++count) {}
+}
+
+// The textures are used again for every frame. If the graphics card refuses a copy, they still hold
+// an older frame, so this has to be noticed.
+bool uploadGpuFrame(GpuStitchState &state, const std::array<CStitch::Wuffs::Image, 4> &images)
+{
+    clearGpuErrors();
+    for (std::size_t inputIndex = 0; inputIndex < images.size(); ++inputIndex) {
+        const CStitch::Wuffs::Image &image = images[inputIndex];
+        GpuFaceTexture &texture = state.faceTextures[gpuSideIndexForInput(inputIndex)];
+        if (texture.width != image.width || texture.height != image.height) {
+            glDeleteTextures(1, &texture.id);
+            glCreateTextures(GL_TEXTURE_2D, 1, &texture.id);
+            glTextureStorage2D(texture.id, 1, GL_RGBA8, image.width, image.height);
+            glTextureParameteri(texture.id, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTextureParameteri(texture.id, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTextureParameteri(texture.id, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTextureParameteri(texture.id, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            texture.width = image.width;
+            texture.height = image.height;
+        }
+        glTextureSubImage2D(texture.id, 0, 0, 0, image.width, image.height, GL_BGRA, GL_UNSIGNED_BYTE, image.pixels.data());
+        if (glGetError() != GL_NO_ERROR) {
+            texture.width = 0;  // Create it again for the next frame
+            return false;
         }
     }
-
-    for (std::size_t inputIndex = 0; inputIndex < images.size(); ++inputIndex) {
-        sgct::Image sgctImage = toSgctImage(images[inputIndex]);
-        state.textureIds[gpuSideIndexForInput(inputIndex)] = sgct::TextureManager::instance().loadTexture(
-            sgctImage,
-            true,
-            1.0f,
-            1
-        );
-    }
-
     return true;
 }
 
@@ -1360,7 +1302,7 @@ void gpuPreSync()
 
     GpuStitchState &state = *g_gpuState;
     if (state.fetchedFrames < state.totalFrames) {
-        std::array<RgbaImage, 4> images;
+        std::array<CStitch::Wuffs::Image, 4> images;
         int frameIndex = 0;
         int frameOffset = 0;
         bool skipped = false;
@@ -1372,17 +1314,15 @@ void gpuPreSync()
             return;
         }
         ++state.fetchedFrames;
+        if (!skipped && !uploadGpuFrame(state, images)) {
+            skipped = true;
+            error = "Could not copy the faces to the graphics card";
+        }
         if (skipped) {
             state.reporter->failed(frameIndex, error);
             if (state.fetchedFrames >= state.totalFrames) {
                 state.terminateAfterDraw = true;
             }
-            return;
-        }
-        if (!uploadGpuFrame(state, images)) {
-            state.readbackFailed = true;
-            state.readbackError = "Could not upload cubemap textures";
-            sgct::Engine::instance().terminate();
             return;
         }
 
@@ -1407,7 +1347,7 @@ void gpuDraw(const sgct::RenderData &)
 
     GpuStitchState &state = *g_gpuState;
     const std::size_t index = static_cast<std::size_t>(state.drawCounter++ % 4);
-    const GLuint textureId = state.textureIds[index];
+    const GLuint textureId = state.faceTextures[index].id;
     if (textureId == 0) {
         return;
     }
@@ -1483,10 +1423,9 @@ void gpuCleanup()
         return;
     }
 
-    for (GLuint textureId : g_gpuState->textureIds) {
-        if (textureId != 0) {
-            sgct::TextureManager::instance().removeTexture(textureId);
-        }
+    // Zero names are ignored
+    for (const GpuFaceTexture &texture : g_gpuState->faceTextures) {
+        glDeleteTextures(1, &texture.id);
     }
 
     GpuGeometry &geometry = g_gpuState->geometry;
@@ -1498,7 +1437,6 @@ void gpuCleanup()
     }
     glDeleteBuffers(static_cast<GLsizei>(geometry.ibos.size()), geometry.ibos.data());
 
-    // Zero names are ignored, so this is fine without FXAA too
     GpuFxaaPass &fxaa = g_gpuState->fxaa;
     glDeleteVertexArrays(1, &fxaa.vao);
     glDeleteFramebuffers(1, &fxaa.framebuffer);
