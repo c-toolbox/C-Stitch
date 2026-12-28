@@ -335,59 +335,15 @@ Kirigami.ApplicationWindow {
                                      Layout.minimumHeight: 20
                                      clip: true
 
-                                     ListView {
+                                     JobQueueView {
                                          id: queueListView
                                          width: parent ? parent.width : 300
                                          model: internalQueueModel
-                                         
                                          delegate: internalQueueItemDelegate
-                                         spacing: Kirigami.Units.smallSpacing
-                                         
-                                         // Catch mouse release outside items to clean up stuck drags
-                                         MouseArea {
-                                             anchors.fill: parent
-                                             hoverEnabled: true
-                                             acceptedButtons: Qt.NoButton
-                                             onContainsMouseChanged: {
-                                                 if (!containsMouse) {
-                                                     // Mouse left the ListView area - force cleanup of any active drag
-                                                     for (var i = 0; i < queueListView.count; i++) {
-                                                         var item = queueListView.itemForIndex(i);
-                                                         if (item && item.dragging) {
-                                                             item.dragging = false;
-                                                             item.z = 0;
-                                                             item.opacity = 1.0;
-                                                             if (item.insertionIndicator) {
-                                                                 item.insertionIndicator.destroy();
-                                                                 item.insertionIndicator = null;
-                                                             }
-                                                             item._dragActive = false;
-                                                         }
-                                                     }
-                                                 }
-                                             }
-                                         }
-                                         
-                                         // Catch Escape key to cancel active drags
-                                         Keys.onPressed: {
-                                             if (event.key === Qt.Key_Escape) {
-                                                 for (var i = 0; i < queueListView.count; i++) {
-                                                     var item = queueListView.itemForIndex(i);
-                                                     if (item && item.dragging) {
-                                                         event.accepted = true;
-                                                         item.dragging = false;
-                                                         item.z = 0;
-                                                         item.opacity = 1.0;
-                                                         if (item.insertionIndicator) {
-                                                             item.insertionIndicator.destroy();
-                                                             item.insertionIndicator = null;
-                                                         }
-                                                         item._dragActive = false;
-                                                         item.y = item.originalY;
-                                                     }
-                                                 }
-                                             }
-                                         }
+                                         rowHeight: 30
+                                         buttonsWidth: 64
+                                         dragEnabled: controller.editingInternalQueueIndex < 0
+                                         onRowSelected: row => internalQueueModel.selectedIndex = row
                                      }
                                  }
 
@@ -397,16 +353,13 @@ Kirigami.ApplicationWindow {
         ItemDelegate {
             id: itemRoot
             width: parent ? parent.width : 300
-            height: 30
-            
-            property bool dragging: false
-            property real originalY: 0
-            property bool _dragActive: false
-            property real _pressPosX: 0
-            property real _pressPosY: 0
-            // transient insertion indicator instance (created on drag start)
-            property var insertionIndicator: null
-                                        
+            height: queueListView.rowHeight
+
+            readonly property bool dragging: queueListView.dragRow === index
+            z: dragging ? 2 : 1
+            opacity: dragging ? 0.85 : 1.0
+            transform: Translate { y: itemRoot.dragging ? queueListView.dragOffset : 0 }
+
                                         contentItem: RowLayout {
                                             anchors.fill: parent
                                             anchors.margins: Kirigami.Units.smallSpacing
@@ -508,148 +461,6 @@ Kirigami.ApplicationWindow {
                                                 onClicked: {
                                                     mouse.accepted = true
                                                     controller.removeJobFromInternalQueue(index)
-                                                }
-                                            }
-                                        }
-                                        
-                                        // Template for transient insertion indicator
-                                        Component {
-                                            id: insertionLineComp
-                                            Rectangle {
-                                                color: Kirigami.Theme.highlightColor
-                                                height: 4
-                                                width: parent ? parent.width : queueListView.width
-                                                radius: 2
-                                                opacity: 0.95
-                                                z: 10000
-                                            }
-                                        }
-                                        
-                                         // Drag area covering the rest of the item (excluding queue action buttons)
-                                         MouseArea {
-                                              anchors.right: editArea.left
-                                             anchors.top: parent.top
-                                             anchors.bottom: parent.bottom
-                                             anchors.left: parent.left
-                                             hoverEnabled: true
-                                             acceptedButtons: Qt.LeftButton
-                                             drag.target: itemRoot
-                                             drag.axis: Drag.YAxis
-                                              enabled: controller.editingInternalQueueIndex < 0
-                                             
-                                             onPressed: {
-                                                 itemRoot._dragActive = false;
-                                                 itemRoot._pressPosX = mouse.x;
-                                                 itemRoot._pressPosY = mouse.y;
-                                                 itemRoot.originalY = itemRoot.y;
-                                                 queueListView.currentIndex = index;
-                                                 internalQueueModel.selectedIndex = index;
-                                             }
-                                             
-                                             onPositionChanged: {
-                                                 // Only start drag when mouse moves beyond system drag distance threshold (3 pixels)
-                                                 if (!itemRoot._dragActive) {
-                                                     var dx = Math.abs(mouse.x - itemRoot._pressPosX);
-                                                     var dy = Math.abs(mouse.y - itemRoot._pressPosY);
-                                                     if (dx <= 3 && dy <= 3) {
-                                                         return;
-                                                     }
-                                                     // Drag has actually started now
-                                                     itemRoot._dragActive = true;
-                                                     itemRoot.dragging = true;
-                                                     itemRoot.z = 9999;
-                                                     itemRoot.opacity = 0.85;
-                                                     drag.minimumY = 0;
-                                                     drag.maximumY = Math.max(0, queueListView.contentHeight);
-                                                     
-                                                     // Create insertion indicator only when drag actually starts
-                                                     if (queueListView && queueListView.contentItem && !itemRoot.insertionIndicator) {
-                                                         itemRoot.insertionIndicator = insertionLineComp.createObject(queueListView.contentItem, { x: 0, y: itemRoot.y + itemRoot.height/2 - 2, width: queueListView.width });
-                                                     }
-                                                 }
-                                                 
-                                                 if (!itemRoot._dragActive) return;
-                                                 
-                                                 var edgeThreshold = 20;
-                                                 if (itemRoot.y < queueListView.contentY + edgeThreshold && queueListView.contentY > 0) {
-                                                     queueListView.contentY = Math.max(0, queueListView.contentY - 8);
-                                                 }
-                                                 var bottomEdge = queueListView.contentHeight - edgeThreshold - itemRoot.height;
-                                                 if (itemRoot.y > bottomEdge && (queueListView.contentY < queueListView.contentHeight - queueListView.height)) {
-                                                     queueListView.contentY = Math.min(queueListView.contentHeight - queueListView.height, queueListView.contentY + 8);
-                                                 }
-
-                                                 // update insertion indicator position
-                                                if (itemRoot.insertionIndicator) {
-                                                    var centerY = itemRoot.y + itemRoot.height / 2;
-                                                    var destIndex = Math.floor(centerY / itemRoot.height);
-                                                    if (destIndex < 0) destIndex = 0;
-                                                    if (destIndex > queueListView.count - 1) destIndex = queueListView.count - 1;
-                                                    
-                                                    var halfIndicator = itemRoot.insertionIndicator.height / 2;
-                                                    var indicatorY;
-                                                    
-                                                    // When dragging down, show indicator at BOTTOM of target item
-                                                    // When dragging up, show it at TOP of target item
-                                                    if (itemRoot.y > itemRoot.originalY) {
-                                                        indicatorY = (destIndex + 1) * itemRoot.height - halfIndicator;
-                                                    } else {
-                                                        indicatorY = destIndex * itemRoot.height - halfIndicator;
-                                                    }
-                                                    
-                                                    // clamp indicator to content area
-                                                    if (indicatorY < 0) indicatorY = 0;
-                                                    var maxIndicatorY = queueListView.contentHeight - itemRoot.insertionIndicator.height;
-                                                    if (indicatorY > maxIndicatorY) indicatorY = maxIndicatorY;
-                                                    
-                                                    itemRoot.insertionIndicator.y = indicatorY;
-                                                    itemRoot.insertionIndicator.width = queueListView.width;
-                                                }
-                                            }
-                                            
-                                             onCanceled: {
-                                                 // cleanup transient indicator
-                                                 if (itemRoot.insertionIndicator) {
-                                                     itemRoot.insertionIndicator.destroy();
-                                                     itemRoot.insertionIndicator = null;
-                                                 }
-                                                 itemRoot._dragActive = false;
-                                                 itemRoot.dragging = false;
-                                                 itemRoot.z = 0;
-                                                 itemRoot.opacity = 1.0;
-                                                 // restore original position
-                                                 itemRoot.y = itemRoot.originalY;
-                                             }
-                                            
-                                             onReleased: {
-                                                 if (!itemRoot._dragActive) return;
-                                                 
-                                                 itemRoot._dragActive = false;
-                                                 itemRoot.dragging = false;
-                                                 itemRoot.z = 0;
-                                                 itemRoot.opacity = 1.0;
-                                                
-                                                // Compute destination index based on delegate center and drag direction
-                                                var centerY = itemRoot.y + itemRoot.height / 2;
-                                                var destIndex = Math.floor(centerY / itemRoot.height);
-                                                if (destIndex < 0) destIndex = 0;
-                                                if (destIndex > queueListView.count - 1) destIndex = queueListView.count - 1;
-                                                
-                                                // If dragged down, insert AFTER destIndex; if up, insert BEFORE destIndex
-                                                var finalDest = (itemRoot.y > itemRoot.originalY) ? destIndex : destIndex;
-                                                
-                                                // clamp finalDest to valid range
-                                                if (finalDest < 0) finalDest = 0;
-                                                if (finalDest > queueListView.count - 1) finalDest = queueListView.count - 1;
-                                                
-                                                if (index !== finalDest) {
-                                                    internalQueueModel.moveRow(index, finalDest);
-                                                }
-                                                
-                                                // remove transient indicator after move
-                                                if (itemRoot.insertionIndicator) {
-                                                    itemRoot.insertionIndicator.destroy();
-                                                    itemRoot.insertionIndicator = null;
                                                 }
                                             }
                                         }

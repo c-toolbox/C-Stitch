@@ -187,57 +187,13 @@ Kirigami.ApplicationWindow {
                                 Layout.minimumHeight: 40
                                 clip: true
 
-                                ListView {
+                                JobQueueView {
                                     id: jobQueueListView
                                     width: parent ? parent.width : 300
                                     model: jobQueueModel
-                                    
                                     delegate: jobQueueItemDelegate
-                                    spacing: Kirigami.Units.smallSpacing
-                                    
-                                    // Catch mouse release outside items to clean up stuck drags
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        acceptedButtons: Qt.NoButton
-                                        onContainsMouseChanged: {
-                                            if (!containsMouse) {
-                                                // Mouse left the ListView area - force cleanup of any active drag
-                                                for (var i = 0; i < jobQueueListView.count; i++) {
-                                                    var item = jobQueueListView.itemForIndex(i);
-                                                    if (item && item.dragging) {
-                                                        item.dragging = false;
-                                                        item.z = 0;
-                                                        item.opacity = 1.0;
-                                                        if (item.insertionIndicator) {
-                                                            item.insertionIndicator.destroy();
-                                                            item.insertionIndicator = null;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    
-                                    // Catch Escape key to cancel active drags
-                                    Keys.onPressed: {
-                                        if (event.key === Qt.Key_Escape) {
-                                            for (var i = 0; i < jobQueueListView.count; i++) {
-                                                var item = jobQueueListView.itemForIndex(i);
-                                                if (item && item.dragging) {
-                                                    event.accepted = true;
-                                                    item.dragging = false;
-                                                    item.z = 0;
-                                                    item.opacity = 1.0;
-                                                    if (item.insertionIndicator) {
-                                                        item.insertionIndicator.destroy();
-                                                        item.insertionIndicator = null;
-                                                    }
-                                                    item.y = item.originalY;
-                                                }
-                                            }
-                                        }
-                                    }
+                                    rowHeight: 48
+                                    buttonsWidth: 32
                                 }
                             }
 
@@ -247,13 +203,13 @@ Kirigami.ApplicationWindow {
                                  ItemDelegate {
                                      id: itemRoot
                                      width: parent ? parent.width : 300
-                                     height: 48
-                                     
-                                     property bool dragging: false
-                                     property real originalY: 0
-                                     // transient insertion indicator instance (created on drag start)
-                                     property var insertionIndicator: null
-                                     
+                                     height: jobQueueListView.rowHeight
+
+                                     readonly property bool dragging: jobQueueListView.dragRow === index
+                                     z: dragging ? 2 : 1
+                                     opacity: dragging ? 0.85 : 1.0
+                                     transform: Translate { y: itemRoot.dragging ? jobQueueListView.dragOffset : 0 }
+
                                     contentItem: Column {
                                         anchors.fill: parent
                                         anchors.margins: Kirigami.Units.smallSpacing
@@ -335,126 +291,6 @@ Kirigami.ApplicationWindow {
                                             onClicked: {
                                                 mouse.accepted = true
                                                 server.removeJobFromQueueAt(index)
-                                            }
-                                        }
-                                    }
-                                    
-                                    // Template for transient insertion indicator
-                                    Component {
-                                        id: insertionLineComp
-                                        Rectangle {
-                                            color: Kirigami.Theme.highlightColor
-                                            height: 4
-                                            width: parent ? parent.width : jobQueueListView.width
-                                            radius: 2
-                                            opacity: 0.95
-                                            z: 10000
-                                        }
-                                    }
-                                    
-                                    // Drag area covering the rest of the item (excluding delete button)
-                                    MouseArea {
-                                        anchors.right: deleteArea.left
-                                        anchors.top: parent.top
-                                        anchors.bottom: parent.bottom
-                                        anchors.left: parent.left
-                                        hoverEnabled: true
-                                        acceptedButtons: Qt.LeftButton
-                                        drag.target: itemRoot
-                                        drag.axis: Drag.YAxis
-                                        
-                                        onPressed: {
-                                            itemRoot.dragging = true;
-                                            itemRoot.originalY = itemRoot.y;
-                                            itemRoot.z = 9999;
-                                            itemRoot.opacity = 0.85;
-                                            jobQueueListView.currentIndex = index;
-                                            drag.minimumY = 0;
-                                            drag.maximumY = Math.max(0, jobQueueListView.contentHeight);
-                                            
-                                            // create insertion indicator
-                                            if (jobQueueListView && jobQueueListView.contentItem && !itemRoot.insertionIndicator) {
-                                                itemRoot.insertionIndicator = insertionLineComp.createObject(jobQueueListView.contentItem, { x: 0, y: itemRoot.y + itemRoot.height/2 - 2, width: jobQueueListView.width });
-                                            }
-                                        }
-                                        
-                                        onPositionChanged: {
-                                            var edgeThreshold = 20;
-                                            if (itemRoot.y < jobQueueListView.contentY + edgeThreshold && jobQueueListView.contentY > 0) {
-                                                jobQueueListView.contentY = Math.max(0, jobQueueListView.contentY - 8);
-                                            }
-                                            var bottomEdge = jobQueueListView.contentHeight - edgeThreshold - itemRoot.height;
-                                            if (itemRoot.y > bottomEdge && (jobQueueListView.contentY < jobQueueListView.contentHeight - jobQueueListView.height)) {
-                                                jobQueueListView.contentY = Math.min(jobQueueListView.contentHeight - jobQueueListView.height, jobQueueListView.contentY + 8);
-                                            }
-                                            
-                                            // update insertion indicator position
-                                            if (itemRoot.insertionIndicator) {
-                                                var centerY = itemRoot.y + itemRoot.height / 2;
-                                                var destIndex = Math.floor(centerY / itemRoot.height);
-                                                if (destIndex < 0) destIndex = 0;
-                                                if (destIndex > jobQueueListView.count - 1) destIndex = jobQueueListView.count - 1;
-                                                
-                                                var halfIndicator = itemRoot.insertionIndicator.height / 2;
-                                                var indicatorY;
-                                                
-                                                // When dragging down, show indicator at BOTTOM of target item
-                                                // When dragging up, show it at TOP of target item
-                                                if (itemRoot.y > itemRoot.originalY) {
-                                                    indicatorY = (destIndex + 1) * itemRoot.height - halfIndicator;
-                                                } else {
-                                                    indicatorY = destIndex * itemRoot.height - halfIndicator;
-                                                }
-                                                
-                                                // clamp indicator to content area
-                                                if (indicatorY < 0) indicatorY = 0;
-                                                var maxIndicatorY = jobQueueListView.contentHeight - itemRoot.insertionIndicator.height;
-                                                if (indicatorY > maxIndicatorY) indicatorY = maxIndicatorY;
-                                                
-                                                itemRoot.insertionIndicator.y = indicatorY;
-                                                itemRoot.insertionIndicator.width = jobQueueListView.width;
-                                            }
-                                        }
-                                        
-                                        onCanceled: {
-                                            // cleanup transient indicator
-                                            if (itemRoot.insertionIndicator) {
-                                                itemRoot.insertionIndicator.destroy();
-                                                itemRoot.insertionIndicator = null;
-                                            }
-                                            itemRoot.dragging = false;
-                                            itemRoot.z = 0;
-                                            itemRoot.opacity = 1.0;
-                                            // restore original position
-                                            itemRoot.y = itemRoot.originalY;
-                                        }
-                                        
-                                        onReleased: {
-                                            itemRoot.dragging = false;
-                                            itemRoot.z = 0;
-                                            itemRoot.opacity = 1.0;
-                                            
-                                            // Compute destination index based on delegate center and drag direction
-                                            var centerY = itemRoot.y + itemRoot.height / 2;
-                                            var destIndex = Math.floor(centerY / itemRoot.height);
-                                            if (destIndex < 0) destIndex = 0;
-                                            if (destIndex > jobQueueListView.count - 1) destIndex = jobQueueListView.count - 1;
-                                            
-                                            // If dragged down, insert AFTER destIndex; if up, insert BEFORE destIndex
-                                            var finalDest = (itemRoot.y > itemRoot.originalY) ? destIndex : destIndex;
-                                            
-                                            // clamp finalDest to valid range
-                                            if (finalDest < 0) finalDest = 0;
-                                            if (finalDest > jobQueueListView.count - 1) finalDest = jobQueueListView.count - 1;
-                                            
-                                            if (index !== finalDest) {
-                                                jobQueueModel.moveRow(index, finalDest);
-                                            }
-                                            
-                                            // remove transient indicator after move
-                                            if (itemRoot.insertionIndicator) {
-                                                itemRoot.insertionIndicator.destroy();
-                                                itemRoot.insertionIndicator = null;
                                             }
                                         }
                                     }

@@ -60,9 +60,11 @@ if(Qt6_VERSION VERSION_GREATER_EQUAL 6.8.0)
     qt_policy(SET QTP0004 NEW)
 endif()
 
+# The queue list is shared with C-Job, like its model
 set(CSTITCH_QML_FILES
     qml/Main.qml
     qml/StitchSettingsDialog.qml
+    cjob/src/qml/JobQueueView.qml
 )
 
 if(CSTITCH_FAST_QML_BUILD)

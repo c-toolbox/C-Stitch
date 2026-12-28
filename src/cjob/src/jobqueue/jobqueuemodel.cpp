@@ -66,7 +66,7 @@ bool JobQueueModel::removeRows(int row, int count, const QModelIndex &parent)
 
     const int end = qMin(row + count, m_jobNames.size());
     beginRemoveRows(parent, row, end - 1);
-    m_jobNames.removeAt(row);
+    m_jobNames.remove(row, end - row);
     endRemoveRows();
     Q_EMIT jobNamesChanged();
     Q_EMIT countChanged();
@@ -153,68 +153,36 @@ bool JobQueueModel::dropMimeData(const QMimeData *data, Qt::DropAction action, i
 
     // Read single row for simplicity (single item drag)
     const int fromRow = rows.first();
-    
-    if (fromRow < 0 || fromRow >= m_jobNames.size() || row == fromRow) {
+
+    // 'row' is the gap the item was dropped into, or -1 when it was dropped on an item or at the end
+    const int gap = row >= 0 ? row : (parent.isValid() ? parent.row() : count());
+    const int toRow = gap > fromRow ? gap - 1 : gap;
+    if (fromRow < 0 || fromRow >= count() || toRow == fromRow) {
         return false;
     }
 
-    const int clampedTo = qBound(0, row, (int)m_jobNames.size());
-
-    if (fromRow == clampedTo) {
-        return false;
-    }
-
-    // Emit rowsMoved signal so backend can perform its physical re-order
-    Q_EMIT rowsMoved(fromRow, fromRow, clampedTo);
-    
-    // Also physically reorder the model to reflect the change immediately in the UI.
-    beginMoveRows(QModelIndex(), fromRow, fromRow, QModelIndex(), clampedTo > fromRow ? qMin(clampedTo, m_jobNames.size() - 1) : qMax(0, clampedTo));
-    const QString job = m_jobNames.takeAt(fromRow);
-    int insertPos = clampedTo;
-    if (clampedTo > fromRow) {
-        insertPos = qMin(clampedTo, m_jobNames.size());
-    }
-    m_jobNames.insert(insertPos, job);
-    endMoveRows();
-    
+    moveRow(fromRow, toRow);
     return true;
 }
 
+// 'to' is the row the job ends up on
 void JobQueueModel::moveRow(int from, int to)
 {
-    if (from < 0 || from >= m_jobNames.size()) {
+    if (from < 0 || from >= count()) {
         return;
     }
+    to = qBound(0, to, count() - 1);
 
-    // Clamp 'to' to valid range of the CURRENT list size (before removal)
-    const int clampedTo = qBound(0, to, m_jobNames.size());
-    
-    if (from == clampedTo) {
+    // beginMoveRows() wants the row the job is put in front of, counted before it is taken out
+    if (from == to || !beginMoveRows(QModelIndex(), from, from, QModelIndex(), to > from ? to + 1 : to)) {
         return;
     }
-
-    // First emit rowsMoved signal so backend can perform its physical re-order
-    Q_EMIT rowsMoved(from, from, clampedTo);
-    
-    // Then physically reorder the model to reflect the change immediately in the UI.
-    // The backend will also reorder and sync back via setJobNames(), but we need to
-    // update here too so the ListView doesn't go out of sync after a drag-drop.
-    // Using beginMoveRows/endMoveRows for proper model notification.
-    int actualTo = clampedTo;
-    if (clampedTo > from) {
-        actualTo = qMin(clampedTo, m_jobNames.size() - 1);
-    } else {
-        actualTo = qMax(0, clampedTo);
-    }
-    
-    beginMoveRows(QModelIndex(), from, from, QModelIndex(), actualTo);
-    const QString job = m_jobNames.takeAt(from);
-    if (actualTo >= m_jobNames.size()) {
-        m_jobNames.append(job);
-    } else {
-        m_jobNames.insert(actualTo, job);
-    }
+    m_jobNames.move(from, to);
     endMoveRows();
+    Q_EMIT jobNamesChanged();
+
+    // The backend reorders its own queue the same way and syncs back via setJobNames()
+    Q_EMIT rowsMoved(from, from, to);
 }
 
 void JobQueueModel::setJobNames(const QStringList &names)
@@ -222,10 +190,14 @@ void JobQueueModel::setJobNames(const QStringList &names)
     if (names == m_jobNames) {
         return;
     }
+    const int previousCount = count();
     beginResetModel();
     m_jobNames = names;
     endResetModel();
     Q_EMIT jobNamesChanged();
+    if (count() != previousCount) {
+        Q_EMIT countChanged();
+    }
 }
 
 void JobQueueModel::swapRows(int first, int second)

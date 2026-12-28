@@ -51,6 +51,7 @@ source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} PREFIX "Cpp" FILES ${CJOB_SOURCE_F
 
 set(CJOB_QML_FILES
     qml/CJobMain.qml
+    qml/JobQueueView.qml
 )
 
 qt_add_qml_module(C-Job
