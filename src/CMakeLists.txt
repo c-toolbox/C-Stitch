@@ -218,11 +218,13 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
         set(_scalable_dir "${CSTITCH_SGCT_SOURCE_DIR}/ext/scalable")
     endif()
 
-    # The Visual C++ runtime of the compiler. The one in the Qt/KDE folder can be older, so it isn't copied
+    # The Visual C++ runtime of the compiler. The one in the Qt/KDE folder can be older, so it isn't copied.
+    # An update of Visual Studio moves it to another folder, so the next build looks for it again
     if(NOT EXISTS "${MSVC_REDIST_DIR}")
-        unset(MSVC_REDIST_DIR CACHE) # The folder has another name after an update of Visual Studio
+        unset(MSVC_REDIST_DIR CACHE)
     endif()
     include(InstallRequiredSystemLibraries)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
 
     # CMAKE_HOST_SYSTEM_VERSION is "<major>.<minor>.<build>"; Windows 11 starts at build 22000
     string(REGEX REPLACE "^[0-9]+\\.[0-9]+\\.([0-9]+).*$" "\\1" OS_BUILD_NUM "${CMAKE_HOST_SYSTEM_VERSION}")
