@@ -232,6 +232,12 @@ if(CSTITCH_INSTALL_DEPENDENCIES)
 
     option(CSTITCH_INSTALL_GET_RUNTIME_DEPENDENCIES "When running INSTALL, look for dependencies with GET_RUNTIME_DEPENDENCIES and copy them" ${INSTALL_GRP})
     if(CSTITCH_INSTALL_GET_RUNTIME_DEPENDENCIES)
+        # The Visual C++ runtime of the compiler. The one in the Qt/KDE folder can be older, so it is excluded below
+        if(NOT EXISTS "${MSVC_REDIST_DIR}")
+            unset(MSVC_REDIST_DIR CACHE) # The folder has another name after an update of Visual Studio
+        endif()
+        include(InstallRequiredSystemLibraries)
+
         set(MY_DEPENDENCY_PATHS ${_qt_bin_dir} ${_scalable_dir})
         install(CODE "set(MY_DEPENDENCY_PATHS \"${MY_DEPENDENCY_PATHS}\")")
         install(CODE "set(MY_EXECUTABLES \"$<TARGET_FILE:${TARGET_NAME}>\" \"$<TARGET_FILE:C-Job>\")")
