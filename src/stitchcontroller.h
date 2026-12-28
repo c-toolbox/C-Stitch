@@ -427,6 +427,7 @@ private:
     bool m_internalQueueRunning = false;  // Internal queue auto-start state
     QString m_runningQueueJobId;  // Job ID of the queue entry being stitched (empty = not from the queue)
     bool m_abortRequested = false;
+    bool m_runIncomplete = false;  // A process of the run failed before it had tried all its frames
     QVector<int> m_runFailedFrames;  // FailedFrame indices collected across the processes of one run
     int m_editingInternalQueueIndex = -1;
     bool m_sequenceIndexing = false;

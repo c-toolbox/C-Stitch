@@ -188,7 +188,7 @@ bool folderNameHasToken(const QString &folderName, const QString &token)
     return re.match(folderName).hasMatch();
 }
 
-constexpr int ExitCodeFramesSkipped = 2;  // Node finished, but some frames could not be loaded
+constexpr int ExitCodeFramesSkipped = 2;  // Node finished, but some frames could not be loaded or saved
 constexpr qsizetype MaxLogLines = 5000;
 constexpr qsizetype MaxRecentJobs = 30;
 const QString RecentJobsFormat = QStringLiteral("c-stitch-recent-jobs");
@@ -1086,6 +1086,7 @@ bool StitchController::startJob(const JobInfo &job, bool verifyOnly, const QStri
     }
 
     m_abortRequested = false;
+    m_runIncomplete = false;
     m_runFailedFrames.clear();
     m_runningRecentId.clear();
     m_runningQueueJobId = queueJobId;
@@ -1231,20 +1232,15 @@ void StitchController::finishNodeProcess(ProcessState *state, int exitCode, QPro
         state->standardErrorBuffer.clear();
     }
 
-    // Exit code 2 means the node finished but skipped frames it could not load. The frames it did
-    // render are on disk, so count them, but the run as a whole is not a success.
+    // Exit code 2 means the node finished but skipped frames it could not load or save. The other
+    // frames are on disk, so count them, but the run as a whole is not a success.
     const bool normalExit = !state->failed && exitStatus == QProcess::NormalExit;
     const bool ok = normalExit && exitCode == 0;
-    const bool framesSkipped = normalExit && exitCode == ExitCodeFramesSkipped;
+    const bool triedAllFrames = ok || (normalExit && exitCode == ExitCodeFramesSkipped);
     m_processFailure = m_processFailure || !ok;
-    if (ok || framesSkipped) {
-        m_finishedFrames += state->totalFrames;
-    }
-    for (int frame : std::as_const(state->failedFrames)) {
-        if (!m_runFailedFrames.contains(frame)) {
-            m_runFailedFrames.push_back(frame);
-        }
-    }
+    m_runIncomplete = m_runIncomplete || !triedAllFrames;
+    m_finishedFrames += triedAllFrames ? state->totalFrames : state->completedFrames;
+    m_runFailedFrames += state->failedFrames;
     appendLog(QStringLiteral("%1 finished with exit code %2 (%3).").arg(state->launch.activity).arg(exitCode).arg(exitStatus == QProcess::NormalExit ? QStringLiteral("normal") : QStringLiteral("crashed")));
 
     QProcess *process = state->process;
@@ -1267,18 +1263,22 @@ void StitchController::finishJob()
     // A run that did not start from the queue (Stitch/Verify buttons) leaves the queue alone.
     const bool aborted = m_abortRequested;
     const bool succeeded = !m_processFailure && !aborted;
-    const QVector<int> failedFrames = m_runFailedFrames;
+    QVector<int> failedFrames = m_runFailedFrames;
+    std::ranges::sort(failedFrames);
+    failedFrames.erase(std::ranges::unique(failedFrames).begin(), failedFrames.end());  // A frame can fail for both eyes
+    // Without the frames that a crashed node never got to, only the failed ones are left to do
+    const bool onlyFramesFailed = !failedFrames.isEmpty() && !m_runIncomplete;
     m_abortRequested = false;
     m_runFailedFrames.clear();
 
     if (!failedFrames.isEmpty()) {
-        appendLog(QStringLiteral("%1 frame(s) could not be loaded and were skipped: %2")
+        appendLog(QStringLiteral("%1 frame(s) could not be loaded or saved: %2")
             .arg(failedFrames.size()).arg(joinFrameList(failedFrames)));
     }
 
     finishRecentJob(succeeded ? QStringLiteral("Completed")
         : aborted ? QStringLiteral("Aborted")
-        : !failedFrames.isEmpty() ? QStringLiteral("Failed frames")
+        : onlyFramesFailed ? QStringLiteral("Failed frames")
         : QStringLiteral("Failed"));
 
     if (!m_currentCJobJobId.isEmpty()) {
@@ -1309,7 +1309,7 @@ void StitchController::finishJob()
         else if (aborted) {
             m_queue[index].status = QStringLiteral("Aborted");
         }
-        else if (!failedFrames.isEmpty()) {
+        else if (onlyFramesFailed) {
             // Keep the job, narrowed to the frames that failed, so running it again only
             // re-renders those (they keep their original output numbers)
             JobInfo &job = m_queue[index];
@@ -1419,7 +1419,7 @@ void StitchController::processOutputLine(ProcessState *state, const QString &lin
         if (frameOk && !state->failedFrames.contains(frame)) {
             state->failedFrames.push_back(frame);
         }
-        appendLog(QStringLiteral("[%1] Frame %2 skipped: %3").arg(state->launch.activity, parts.at(1),
+        appendLog(QStringLiteral("[%1] Frame %2 failed: %3").arg(state->launch.activity, parts.at(1),
             trimmed.section(QLatin1Char(' '), 2).trimmed()));
         return;
     }
@@ -1457,6 +1457,9 @@ void StitchController::resetProgress(int totalFrames)
 
 void StitchController::updateProgress()
 {
+    if (m_abortRequested) {
+        return;  // Already reset by abortStitch()
+    }
     int activeFrames = 0;
     int activeTotalFrames = 0;
     for (const ProcessState *state : m_activeProcesses) {

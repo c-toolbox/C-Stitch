@@ -111,6 +111,42 @@ struct SequencePattern {
     bool leadingZero = false;
 };
 
+// Tells C-Stitch when a frame is done, which happens on both the render and the encoder threads
+class FrameReporter {
+public:
+    explicit FrameReporter(int totalFrames)
+        : m_totalFrames(totalFrames)
+    {}
+
+    void saved(int frameIndex)
+    {
+        std::lock_guard lock(m_mutex);
+        printProgressLocked(frameIndex);
+    }
+
+    void failed(int frameIndex, const std::string &message)
+    {
+        std::lock_guard lock(m_mutex);
+        m_failedFrames.push_back(frameIndex);
+        std::cout << std::format("FailedFrame {} {}\n", frameIndex, message) << std::flush;
+        printProgressLocked(frameIndex);
+    }
+
+    // Only to be used when all frames are done
+    const std::vector<int> &failedFrames() const { return m_failedFrames; }
+
+private:
+    void printProgressLocked(int frameIndex)
+    {
+        std::cout << std::format("Progress {} {} {}\n", ++m_doneFrames, m_totalFrames, frameIndex) << std::flush;
+    }
+
+    std::mutex m_mutex;
+    const int m_totalFrames = 0;
+    int m_doneFrames = 0;
+    std::vector<int> m_failedFrames;
+};
+
 struct FileSizeObservation {
     std::uintmax_t bytes = 0;
     bool known = false;
@@ -564,6 +600,17 @@ sgct::Image toSgctImage(const RgbaImage &image)
     return output;
 }
 
+std::string faceName(std::size_t index)
+{
+    switch (index) {
+        case 0: return "left";
+        case 1: return "right";
+        case 2: return "top";
+        case 3: return "bottom";
+        default: return "input";
+    }
+}
+
 struct LoadedFrame {
     int frameIndex = 0;
     int frameOffset = 0;
@@ -693,7 +740,13 @@ private:
 
             RgbaImage image;
             std::string error;
-            const bool ok = loadImageWithAttempts(m_inputPaths[task.faceIndex], task.frame->frameIndex, image, context, m_job, &error);
+            bool ok = false;
+            try {
+                ok = loadImageWithAttempts(m_inputPaths[task.faceIndex], task.frame->frameIndex, image, context, m_job, &error);
+            }
+            catch (const std::exception &exception) {
+                error = std::format("Could not load the {} face: {}", faceName(task.faceIndex), exception.what());
+            }
 
             {
                 std::lock_guard lock(m_mutex);
@@ -729,15 +782,25 @@ private:
 };
 
 struct SaveTask {
+    int frameIndex = 0;
     std::filesystem::path path;
     int width = 0;
     int height = 0;
     std::vector<std::uint8_t> rgbaBottomUp;
 };
 
+// stb ignores write errors, such as a full disk, when it writes a file by itself. Writes to the buffer
+// of the stream, since stb writes a JPEG byte by byte.
+void writeToStream(void *context, void *data, int size)
+{
+    auto *stream = static_cast<std::ofstream *>(context);
+    if (stream->rdbuf()->sputn(static_cast<const char *>(data), size) != size) {
+        stream->setstate(std::ios::badbit);
+    }
+}
+
 bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &error)
 {
-    // Runs on encoder worker threads: any exception escaping here would call std::terminate
     std::error_code fsError;
     const std::filesystem::path target = std::filesystem::absolute(task.path, fsError);
     if (fsError) {
@@ -770,7 +833,7 @@ bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &erro
         }
     }
 
-    const std::string path = temporary.string();
+    std::ofstream file(temporary, std::ios::binary);
     int result = 0;
     if (job.format == "jpeg") {
         std::vector<std::uint8_t> topDownRgb(static_cast<std::size_t>(task.width) * static_cast<std::size_t>(task.height) * 3u);
@@ -779,16 +842,17 @@ bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &erro
             topDownRgb[static_cast<std::size_t>(pixel) * 3u + 1u] = topDownRgba[static_cast<std::size_t>(pixel) * 4u + 1u];
             topDownRgb[static_cast<std::size_t>(pixel) * 3u + 2u] = topDownRgba[static_cast<std::size_t>(pixel) * 4u + 2u];
         }
-        result = stbi_write_jpg(path.c_str(), task.width, task.height, 3, topDownRgb.data(), job.quality);
+        result = stbi_write_jpg_to_func(writeToStream, &file, task.width, task.height, 3, topDownRgb.data(), job.quality);
     }
     else if (job.format == "tga") {
-        result = stbi_write_tga(path.c_str(), task.width, task.height, 4, topDownRgba.data());
+        result = stbi_write_tga_to_func(writeToStream, &file, task.width, task.height, 4, topDownRgba.data());
     }
     else {
-        result = stbi_write_png(path.c_str(), task.width, task.height, 4, topDownRgba.data(), static_cast<int>(rowSize));
+        result = stbi_write_png_to_func(writeToStream, &file, task.width, task.height, 4, topDownRgba.data(), static_cast<int>(rowSize));
     }
+    file.close();
 
-    if (result == 0) {
+    if (result == 0 || !file) {
         std::filesystem::remove(temporary, fsError);
         error = std::format("Could not write {}", target.string());
         return false;
@@ -807,8 +871,9 @@ bool writeStbImage(const SaveTask &task, const StitchJob &job, std::string &erro
 
 class StbSaveQueue {
 public:
-    explicit StbSaveQueue(const StitchJob &job)
+    StbSaveQueue(const StitchJob &job, FrameReporter &reporter)
         : m_job(job)
+        , m_reporter(reporter)
         , m_threadCount(std::clamp(job.encodingThreads, 1, 128))
     {}
 
@@ -834,32 +899,12 @@ public:
             m_spaceAvailable.wait(lock, [this]() {
                 return m_stopping || m_tasks.size() < maxQueuedTasks();
             });
-            ++m_pendingTasks;
             m_tasks.push_back(std::move(task));
         }
         m_available.notify_one();
     }
 
-    bool finish(std::string &error)
-    {
-        {
-            std::unique_lock lock(m_mutex);
-            m_done.wait(lock, [this]() {
-                return m_pendingTasks == 0;
-            });
-            error = m_error;
-            m_stopping = true;
-        }
-        m_available.notify_all();
-        for (std::thread &worker : m_workers) {
-            if (worker.joinable()) {
-                worker.join();
-            }
-        }
-        m_workers.clear();
-        return !m_failed;
-    }
-
+    // Saves the frames that are still queued first
     void stop()
     {
         {
@@ -902,33 +947,31 @@ private:
             m_spaceAvailable.notify_one();
 
             std::string error;
-            const bool ok = writeStbImage(task, m_job, error);
-            {
-                std::lock_guard lock(m_mutex);
-                if (!ok) {
-                    m_failed = true;
-                    if (m_error.empty()) {
-                        m_error = error;
-                    }
-                }
-                --m_pendingTasks;
+            bool ok = false;
+            try {
+                ok = writeStbImage(task, m_job, error);
             }
-            m_done.notify_all();
+            catch (const std::exception &exception) {
+                error = std::format("Could not save the frame: {}", exception.what());
+            }
+            if (ok) {
+                m_reporter.saved(task.frameIndex);
+            }
+            else {
+                m_reporter.failed(task.frameIndex, error);
+            }
         }
     }
 
     const StitchJob &m_job;
+    FrameReporter &m_reporter;
     const int m_threadCount = 1;
     std::mutex m_mutex;
     std::condition_variable m_available;
     std::condition_variable m_spaceAvailable;
-    std::condition_variable m_done;
     std::deque<SaveTask> m_tasks;
     std::vector<std::thread> m_workers;
-    int m_pendingTasks = 0;
     bool m_stopping = false;
-    bool m_failed = false;
-    std::string m_error;
 };
 
 enum class GpuSide {
@@ -978,12 +1021,11 @@ struct GpuStitchState {
     GpuFxaaPass fxaa;
     GLint textureUniform = -1;
     std::vector<std::filesystem::path> finalOutputs;
+    std::unique_ptr<FrameReporter> reporter;
     std::unique_ptr<CubemapFrameLoader> loader;
     std::unique_ptr<StbSaveQueue> saveQueue;
     std::vector<int> frameIndices;
-    std::vector<int> failedIndices;
-    int completedFrames = 0;
-    int submittedFrames = 0;
+    int fetchedFrames = 0;  // Frames taken from the loader
     int totalFrames = 0;
     int drawCounter = 0;
     int readbackFrameOffset = -1;
@@ -1271,7 +1313,7 @@ void gpuPreSync()
     }
 
     GpuStitchState &state = *g_gpuState;
-    if (state.completedFrames < state.totalFrames) {
+    if (state.fetchedFrames < state.totalFrames) {
         std::array<RgbaImage, 4> images;
         int frameIndex = 0;
         int frameOffset = 0;
@@ -1283,14 +1325,10 @@ void gpuPreSync()
             sgct::Engine::instance().terminate();
             return;
         }
-        ++state.completedFrames;
+        ++state.fetchedFrames;
         if (skipped) {
-            state.failedIndices.push_back(frameIndex);
-            const std::string message = error.empty() ? "Could not load cubemap frame" : error;
-            std::cout << "FailedFrame " << frameIndex << " " << message << "\n" << std::flush;
-            std::cerr << "Skipping input index " << frameIndex << ": " << message << "\n";
-            std::cout << "Progress " << state.completedFrames << " " << state.totalFrames << " " << frameIndex << "\n" << std::flush;
-            if (state.completedFrames >= state.totalFrames) {
+            state.reporter->failed(frameIndex, error);
+            if (state.fetchedFrames >= state.totalFrames) {
                 state.terminateAfterDraw = true;
             }
             return;
@@ -1305,8 +1343,6 @@ void gpuPreSync()
         state.shouldReadback = true;
         state.readbackFrameOffset = frameOffset;
         state.drawCounter = 0;
-        ++state.submittedFrames;
-        std::cout << "Progress " << state.completedFrames << " " << state.totalFrames << " " << frameIndex << "\n" << std::flush;
     }
     else {
         state.terminateAfterDraw = true;
@@ -1365,6 +1401,7 @@ void gpuPostDraw()
                 const sgct::Window &window = *windowPointer;
                 const sgct::ivec2 resolution = window.framebufferResolution();
                 SaveTask task;
+                task.frameIndex = state.frameIndices.at(static_cast<std::size_t>(state.readbackFrameOffset));
                 task.path = outputPathForWindow(framePath, window.id(), windows.size());
                 task.width = resolution.x;
                 task.height = resolution.y;
@@ -1480,8 +1517,9 @@ bool runSgctOpenGlStitchJob(const StitchJob &job, bool &framesSkipped)
     state.job = &job;
     state.frameIndices = buildFrameIndices(job);
     state.totalFrames = static_cast<int>(state.frameIndices.size());
+    state.reporter = std::make_unique<FrameReporter>(state.totalFrames);
     state.loader = std::make_unique<CubemapFrameLoader>(job);
-    state.saveQueue = std::make_unique<StbSaveQueue>(job);
+    state.saveQueue = std::make_unique<StbSaveQueue>(job, *state.reporter);
 
     for (std::size_t index = 0; index < state.inputPaths.size(); ++index) {
         state.inputPaths[index] = job.textures[index];
@@ -1528,7 +1566,7 @@ bool runSgctOpenGlStitchJob(const StitchJob &job, bool &framesSkipped)
         state.saveQueue->start();
         sgct::Engine::create(createGpuCluster(job), callbacks, configuration);
         sgct::Engine::instance().exec();
-        rendered = state.completedFrames == state.totalFrames;
+        rendered = state.fetchedFrames == state.totalFrames;
         sgct::Engine::destroy();
     }
     catch (const std::exception &exception) {
@@ -1540,19 +1578,15 @@ bool runSgctOpenGlStitchJob(const StitchJob &job, bool &framesSkipped)
     g_gpuState = nullptr;
 
     state.loader->stop();
-    std::string saveError;
-    const bool saved = state.saveQueue->finish(saveError);
-    if (!saveError.empty()) {
-        std::cerr << saveError << "\n";
-    }
+    state.saveQueue->stop();
     if (state.readbackFailed) {
         std::cerr << (state.readbackError.empty() ? std::string("Readback failed") : state.readbackError) << "\n";
     }
-    if (!state.failedIndices.empty()) {
-        std::cout << "Failed indices: " << joinFrameIndices(state.failedIndices) << "\n" << std::flush;
+    if (!state.reporter->failedFrames().empty()) {
+        std::cout << "Failed indices: " << joinFrameIndices(state.reporter->failedFrames()) << "\n" << std::flush;
         framesSkipped = true;
     }
-    return rendered && saved && !state.readbackFailed;
+    return rendered && !state.readbackFailed;
 }
 
 StitchJob parseArguments(const std::vector<std::string> &arguments)
@@ -1656,17 +1690,6 @@ StitchJob parseArguments(const std::vector<std::string> &arguments)
         }
     }
     return job;
-}
-
-std::string faceName(std::size_t index)
-{
-    switch (index) {
-        case 0: return "left";
-        case 1: return "right";
-        case 2: return "top";
-        case 3: return "bottom";
-        default: return "input";
-    }
 }
 
 void reportCriticalError(const std::string &message, const std::filesystem::path &path = {})
@@ -1790,6 +1813,12 @@ int runStitchJob(StitchJob job)
             job.fisheyeFov, MaxFourFaceFisheyeFov);
         job.fisheyeFov = MaxFourFaceFisheyeFov;
     }
+    // stb_image_write counts the bytes of an image with int
+    const std::int64_t bytesPerPixel = job.format == "jpeg" ? 3 : 4;
+    if ((bytesPerPixel * job.resolution + 1) * job.resolution > std::numeric_limits<int>::max()) {
+        reportCriticalError(std::format("An output resolution of {0}x{0} is too large for the {1} format", job.resolution, job.format));
+        return EXIT_FAILURE;
+    }
 
     if (job.verifyOnly) {
         return validateTextureSequences(job) ? EXIT_SUCCESS : EXIT_FAILURE;
@@ -1802,7 +1831,7 @@ int runStitchJob(StitchJob job)
         return EXIT_FAILURE;
     }
 
-    // Distinct from failure: everything that loaded was rendered, but the output is incomplete
+    // Distinct from failure: all frames were tried, but some could not be loaded or saved
     return framesSkipped ? ExitCodeFramesSkipped : EXIT_SUCCESS;
 }
 
