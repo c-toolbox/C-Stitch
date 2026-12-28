@@ -230,6 +230,18 @@ StitchController::StitchController(QObject *parent)
     connect(&m_cjobReconnectTimer, &QTimer::timeout, this, &StitchController::connectToCJobServer);
 }
 
+StitchController::~StitchController()
+{
+    // The threads that index a sequence use this object
+    const QList<QThread *> threads = findChildren<QThread *>(Qt::FindDirectChildrenOnly);
+    for (QThread *thread : threads) {
+        thread->requestInterruption();
+    }
+    for (QThread *thread : threads) {
+        thread->wait();
+    }
+}
+
 QString StitchController::normalizedPath(QString path)
 {
     path = path.trimmed();
@@ -942,8 +954,15 @@ void StitchController::indexSequence(bool adoptDetectedRange)
     m_sequenceStatus = QStringLiteral("Indexing image sequence...");
     Q_EMIT sequenceStatusChanged();
 
+    // The results of earlier requests are not used
+    for (QThread *thread : findChildren<QThread *>(Qt::FindDirectChildrenOnly)) {
+        thread->requestInterruption();
+    }
+
     QThread *thread = QThread::create([this, path, adoptDetectedRange, requestId]() {
-        const ImageSequenceScanResult result = ImageSequenceUtils::scanImageSequence(path);
+        const ImageSequenceScanResult result = ImageSequenceUtils::scanImageSequence(path, [](int) {
+            return !QThread::currentThread()->isInterruptionRequested();
+        });
         QMetaObject::invokeMethod(this, [this, result, adoptDetectedRange, requestId]() {
             if (requestId != m_sequenceIndexRequestId) {
                 return;
@@ -1011,6 +1030,7 @@ void StitchController::indexSequence(bool adoptDetectedRange)
             emitCommandSignals();
         }, Qt::QueuedConnection);
     });
+    thread->setParent(this);
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
 }

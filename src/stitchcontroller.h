@@ -91,6 +91,7 @@ class StitchController : public QObject {
 
 public:
     explicit StitchController(QObject *parent = nullptr);
+    ~StitchController() override;
 
     QString leftFace() const;
     void setLeftFace(const QString &path);

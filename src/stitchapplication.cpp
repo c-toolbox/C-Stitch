@@ -83,6 +83,7 @@ QGuiApplication *createApplication(int &argc, char **argv)
 
 StitchApplication::StitchApplication(int &argc, char **argv)
     : m_app(createApplication(argc, argv))
+    , m_controller(new StitchController)
 {
     m_aboutData = new KAboutData(QStringLiteral("C-Stitch"),
         QStringLiteral("C-Stitch"),
@@ -115,17 +116,17 @@ StitchApplication::StitchApplication(int &argc, char **argv)
     // Sync controller's internalQueuedJobs to the model.
     // Using queued connection ensures setJobNames() is called AFTER any in-flight
     // model operations (like beginMoveRows/endMoveRows) complete, preventing conflicts.
-    connect(&m_controller, &StitchController::internalQueueChanged, [this, internalQueueModel]() {
+    connect(m_controller, &StitchController::internalQueueChanged, [this, internalQueueModel]() {
         QMetaObject::invokeMethod(internalQueueModel, [this, internalQueueModel]() {
-            QStringList jobs = m_controller.internalQueuedJobs();
+            QStringList jobs = m_controller->internalQueuedJobs();
             internalQueueModel->setJobNames(jobs);
         }, Qt::QueuedConnection);
     });
     
     // Also sync when queue changes (C-Job related)
-    connect(&m_controller, &StitchController::queueChanged, [this, internalQueueModel]() {
+    connect(m_controller, &StitchController::queueChanged, [this, internalQueueModel]() {
         QMetaObject::invokeMethod(internalQueueModel, [this, internalQueueModel]() {
-            QStringList jobs = m_controller.internalQueuedJobs();
+            QStringList jobs = m_controller->internalQueuedJobs();
             internalQueueModel->setJobNames(jobs);
         }, Qt::QueuedConnection);
     });
@@ -136,8 +137,8 @@ StitchApplication::StitchApplication(int &argc, char **argv)
     // Using queued connection ensures this happens asynchronously, avoiding conflicts
     // with any in-flight Qt model operations (beginMoveRows/endMoveRows).
     connect(internalQueueModel, &StitchQueueModel::rowsMoved, [this](int start, int /*end*/, int destination) {
-        QMetaObject::invokeMethod(&m_controller, [this, start, destination]() {
-            m_controller.reorderInternalQueue(start, destination);
+        QMetaObject::invokeMethod(m_controller, [this, start, destination]() {
+            m_controller->reorderInternalQueue(start, destination);
         }, Qt::QueuedConnection);
     });
 
@@ -157,6 +158,7 @@ StitchApplication::StitchApplication(int &argc, char **argv)
 StitchApplication::~StitchApplication()
 {
     delete m_engine;
+    delete m_controller;
     delete m_aboutData;
     delete m_app;
 }
@@ -168,7 +170,7 @@ int StitchApplication::run()
 
 StitchController *StitchApplication::controller()
 {
-    return &m_controller;
+    return m_controller;
 }
 
 QString StitchApplication::version() const

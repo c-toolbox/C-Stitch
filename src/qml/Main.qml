@@ -35,6 +35,14 @@ Kirigami.ApplicationWindow {
     Kirigami.Theme.inherit: false
     Kirigami.Theme.colorSet: Kirigami.Theme.Window
 
+    property bool closeConfirmed: false
+    onClosing: close => {
+        if (controller.running && !closeConfirmed) {
+            close.accepted = false
+            closeDialog.open()
+        }
+    }
+
     function selectRotationIndex(value) {
         const index = rotations.indexOf(value)
         return Math.max(0, index)
@@ -1072,5 +1080,31 @@ Kirigami.ApplicationWindow {
     StitchSettingsDialog {
         id: stitchSettingsDialog
         controller: window.controller
+    }
+
+    Dialog {
+        id: closeDialog
+        title: qsTr("C-Stitch is still running")
+        modal: true
+        anchors.centerIn: parent
+        onAccepted: {
+            window.closeConfirmed = true
+            window.close()
+        }
+
+        contentItem: Label {
+            text: qsTr("Closing C-Stitch stops the current run.")
+        }
+        footer: DialogButtonBox {
+            Button {
+                text: qsTr("Stop and Close")
+                icon.name: "process-stop"
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+            Button {
+                text: qsTr("Continue")
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+        }
     }
 }

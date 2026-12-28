@@ -38,7 +38,7 @@ private:
     QGuiApplication *m_app = nullptr;
     QQmlApplicationEngine *m_engine = nullptr;
     KAboutData* m_aboutData = nullptr;
-    StitchController m_controller;
+    StitchController *m_controller = nullptr;
 };
 
 #endif // CSTITCH_STITCHAPPLICATION_H

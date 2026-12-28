@@ -58,8 +58,8 @@ public:
     // Checks if all images in a sequence have matching dimensions
     // Returns the first image's dimensions and whether all match
     // Returns first-frame dimensions, whether all readable frames match them, and how many
-    // frames could not be read
-    static std::tuple<ImageDimensions, bool, int> checkSequenceDimensions(const std::vector<ImageSequenceFrameInfo>& frames);
+    // frames could not be read. Stops when progressCallback returns false
+    static std::tuple<ImageDimensions, bool, int> checkSequenceDimensions(const std::vector<ImageSequenceFrameInfo>& frames, const ScanProgressCallback &progressCallback = {});
 };
 
 #endif // CSTITCH_IMAGESEQUENCEUTILS_H

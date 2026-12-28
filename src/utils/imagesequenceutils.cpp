@@ -116,7 +116,7 @@ ImageSequenceScanResult ImageSequenceUtils::scanImageSequence(const QString &pat
     result.ok = false;
     result.count = 0;
 
-    const std::vector<ImageSequenceFrameInfo> frames = collectImageSequenceFrames(path, std::move(progressCallback));
+    const std::vector<ImageSequenceFrameInfo> frames = collectImageSequenceFrames(path, progressCallback);
     if (frames.empty()) {
         const QFileInfo selected(path);
         result.message = QStringLiteral("No matching numbered image sequence files found for: %1").arg(selected.fileName());
@@ -130,7 +130,7 @@ ImageSequenceScanResult ImageSequenceUtils::scanImageSequence(const QString &pat
     result.missingFrames = (1 + result.lastIndex - result.firstIndex) != result.count;
 
     // Check dimensions for all frames
-    std::tie(result.dimensions, result.allMatch, result.unreadableFrames) = checkSequenceDimensions(frames);
+    std::tie(result.dimensions, result.allMatch, result.unreadableFrames) = checkSequenceDimensions(frames, progressCallback);
 
     return result;
 }
@@ -228,7 +228,7 @@ int ImageSequenceUtils::expectedFrameCount(int startIndex, int stopIndex, int st
     return ((last - first) / step) + 1;
 }
 
-std::tuple<ImageDimensions, bool, int> ImageSequenceUtils::checkSequenceDimensions(const std::vector<ImageSequenceFrameInfo>& frames)
+std::tuple<ImageDimensions, bool, int> ImageSequenceUtils::checkSequenceDimensions(const std::vector<ImageSequenceFrameInfo>& frames, const ScanProgressCallback &progressCallback)
 {
     if (frames.empty()) {
         return {{0, 0}, true, 0};
@@ -249,6 +249,9 @@ std::tuple<ImageDimensions, bool, int> ImageSequenceUtils::checkSequenceDimensio
     const ImageDimensions firstDimensions{firstInfo.width, firstInfo.height};
     int unreadable = 0;
     for (size_t i = 1; i < frames.size(); ++i) {
+        if (progressCallback && !progressCallback(static_cast<int>(frames.size()))) {
+            break;
+        }
         CStitch::Wuffs::ImageInfo info;
         if (!readInfo(frames[i].path, info)) {
             ++unreadable;
